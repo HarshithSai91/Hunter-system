@@ -1,0 +1,6 @@
+{
+  "name": "idle",
+  "label": "Idle",
+  "frameDurationMs": 250,
+  "loop": true
+}

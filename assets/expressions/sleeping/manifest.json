@@ -1,0 +1,6 @@
+{
+  "name": "sleeping",
+  "label": "Sleeping",
+  "frameDurationMs": 500,
+  "loop": true
+}
