@@ -75,10 +75,12 @@ app.whenReady().then(() => {
 
   // 4. Register IPC handlers. Settings window doesn't exist yet in M1;
   //    we pass undefined and the handler will no-op.
+  //    assetsRoot is resolved relative to the app path inside ipc.js.
   registerIpcHandlers({
     settingsStore,
     petWindow,
     settingsWindow: undefined,
+    assetsRoot: 'assets/expressions',
     quitApp,
   });
 

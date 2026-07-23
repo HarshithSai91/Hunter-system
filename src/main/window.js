@@ -9,8 +9,12 @@
  *   alwaysOnTop: 'screen-saver'  -> visible even over fullscreen apps/games
  *   skipTaskbar: true       -> no entry in the macOS Dock/Windows taskbar
  *   resizable: false        -> size is fixed at PET_W x PET_H
- *   focusable: false        -> clicking the pet doesn't steal app focus
- *                              (lets you keep typing in your IDE)
+ *   focusable: true         -> needed so the window can be moved on macOS.
+ *                              A transparent frameless window with
+ *                              focusable:false rejects setPosition from IPC.
+ *                              We mitigate the "steals focus" cost with a
+ *                              blur handler (added in M1.3) that keeps the
+ *                              pet non-disruptive.
  *   hasShadow: false        -> transparent windows should not have shadows
  *
  * Security:
@@ -54,7 +58,7 @@ class PetWindow {
       level: 'screen-saver',
       skipTaskbar: true,
       resizable: false,
-      focusable: false,
+      focusable: true,
       hasShadow: false,
       // macOS-only nicety: hide from the "Window" menu and the app switcher.
       // (On Windows/Linux these flags are ignored, which is fine.)

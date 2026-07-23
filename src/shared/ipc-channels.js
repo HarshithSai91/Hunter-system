@@ -25,6 +25,12 @@ const IPC = {
   // Expression / animation (renderer-internal for v1, but the channel exists
   // so main can request a state change later without refactoring)
   EXPRESSION_SET:   'expression:set',
+
+  // Asset bundle: renderer asks main for the set of expressions + their
+  // base64 frames. We ship these over IPC rather than reading the assets
+  // dir from preload because Electron's sandboxed renderer cannot require
+  // 'fs'/'path'. Main has full Node access and does the read.
+  EXPRESSIONS_GET:  'expressions:get',
 };
 
 module.exports = IPC;

@@ -26,7 +26,7 @@
  *   - Settings UI. That's M1.3, lives in a separate window.
  */
 
-(() => {
+(async () => {
   'use strict';
 
   // ---------------------------------------------------------------- helpers
@@ -51,21 +51,13 @@
     return;
   }
 
-  // The full set of expressions, baked in by the preload. Shape:
-  //   { idle: { frames: [dataUri, ...], frameDurationMs: 250, loop: true }, ... }
-  const EXPRESSIONS = hunter.expressions || {};
-
-  // The names of expressions the renderer knows how to play. Used as a
-  // safety check: if main or the dev hook requests a name we don't have,
-  // we ignore the request instead of crashing.
-  const EXPRESSION_NAMES = Object.keys(EXPRESSIONS);
-
-  // Fallback: if 'idle' isn't in the bundle for some reason, pick the
-  // first available expression. This keeps the pet visible even with a
-  // partial asset bundle.
-  const DEFAULT_EXPRESSION = EXPRESSION_NAMES.includes('idle')
-    ? 'idle'
-    : EXPRESSION_NAMES[0];
+  // We do NOT load expressions here directly. In a sandboxed renderer we
+  // can't require('fs') to read the assets dir — and even before the
+  // sandbox, going through main keeps the asset-walking logic in one
+  // place. The bundle is fetched over IPC inside boot() at the bottom
+  // of this file. EXPRESSIONS / EXPRESSION_NAMES / DEFAULT_EXPRESSION
+  // are populated there, then setExpression(DEFAULT_EXPRESSION) starts
+  // the animation.
 
   // ---------------------------------------------------------------- state
 
@@ -79,6 +71,11 @@
     loop: true,
     index: 0,
   };
+
+  // Filled in by boot() once the asset bundle is fetched.
+  let EXPRESSIONS = {};
+  let EXPRESSION_NAMES = [];
+  let DEFAULT_EXPRESSION = null;
 
   // The animation timer. When null, the pet is frozen on its current
   // frame. We always clear before setting a new one — running two timers
@@ -189,7 +186,11 @@
   let preDragExpression = null; // what was playing before the drag started
 
   function onMouseDown(e) {
-    if (e.button !== 0) return; // primary button only
+    // Accept primary (left, button 0) and secondary (right, button 2).
+    // Right-click drag is the main affordance; left-click drag is kept as
+    // a convenience and matches the original behavior. Middle-click and
+    // anything else is ignored.
+    if (e.button !== 0 && e.button !== 2) return;
     dragState = {
       startMouseX: e.screenX,
       startMouseY: e.screenY,
@@ -239,6 +240,138 @@
 
   document.addEventListener('mousedown', onMouseDown);
 
+  // ---------------------------------------------------------------- right-click menu
+
+  // The right-click menu is an HTML <ul> we own completely (CSS, position,
+  // close behavior). We position it at the cursor on `contextmenu`, then
+  // close on Escape / outside-click / item-click. The four items map to
+  // methods already exposed on window.hunter.window by preload.js:
+  //   hide        -> window:hide
+  //   settings    -> window:open-settings
+  //   resetPos    -> window:reset-pos
+  //   quit        -> window:quit
+  //
+  // Why HTML, not Electron's native Menu.popup()? Two reasons:
+  //   1. v3 will add quest / skills overlays that follow the same pattern;
+  //      doing HTML now means we already know how to build those popovers.
+  //   2. Native menu lives in main process, so each click would need an
+  //      IPC round-trip. HTML menu runs entirely in the renderer.
+
+  const menuEl = document.getElementById('ctx-menu');
+  if (!menuEl) {
+    console.error('[pet] #ctx-menu not found in DOM');
+    return;
+  }
+
+  /**
+   * Map a data-action string to the corresponding window.hunter.window
+   * method. Kept as a small table so adding an item in pet.html is a
+   * one-line change here.
+   */
+  const MENU_ACTIONS = {
+    hide:      () => hunter.window.hide(),
+    settings:  () => hunter.window.openSettings(),
+    resetPos:  () => hunter.window.resetPos(),
+    quit:      () => hunter.window.quit(),
+  };
+
+  /**
+   * Position the menu at (clientX, clientY) — the click coordinates in
+   * the pet window's coordinate space — clamped so the menu doesn't
+   * extend past the window edges. The window is 220x220; the menu is up
+   * to 180px wide and ~120px tall, so we usually have room, but clamping
+   * handles small edge cases (e.g. right-click at the bottom-right
+   * pixel of the window).
+   */
+  function positionMenu(clientX, clientY) {
+    // Reset to visible so getBoundingClientRect reports the real size.
+    // We do this before measuring because hidden elements have zero rect.
+    menuEl.hidden = false;
+
+    const winW = window.innerWidth;
+    const winH = window.innerHeight;
+    const menuW = menuEl.offsetWidth;
+    const menuH = menuEl.offsetHeight;
+    // 4px breathing room from the window edge so the menu doesn't look
+    // glued to the border.
+    const PAD = 4;
+
+    const x = Math.max(PAD, Math.min(clientX, winW - menuW - PAD));
+    const y = Math.max(PAD, Math.min(clientY, winH - menuH - PAD));
+
+    menuEl.style.left = `${x}px`;
+    menuEl.style.top  = `${y}px`;
+  }
+
+  function openMenu(clientX, clientY) {
+    positionMenu(clientX, clientY);
+  }
+
+  function closeMenu() {
+    if (menuEl.hidden) return;
+    menuEl.hidden = true;
+  }
+
+  function isMenuOpen() {
+    return !menuEl.hidden;
+  }
+
+  // contextmenu fires on right-click (and Ctrl+click on macOS). We
+  // always preventDefault — the default would be the OS / Chromium
+  // context menu, which is not what we want for a frameless pet.
+  //
+  // If the right-click already started a drag that has moved, suppress
+  // the menu. This is what makes right-click-and-drag feel like a single
+  // gesture instead of "drag + flash menu mid-drag". A pure right-click
+  // (no movement) still opens the menu, because dragState.hasMoved is
+  // still false at the time contextmenu fires.
+  document.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (dragState && dragState.hasMoved) return;
+    openMenu(e.clientX, e.clientY);
+  });
+
+  // Esc closes the menu. Listener is on the document so it works
+  // regardless of focus (the pet window is focusable: false, so the
+  // window itself never gets keyboard focus; document-level capture
+  // is the right place).
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isMenuOpen()) {
+      e.preventDefault();
+      closeMenu();
+    }
+  });
+
+  // Click anywhere on the document closes the menu. We use mousedown
+  // (not click) so the close happens *before* any item click handler
+  // would fire — gives a snappier feel. The menu's own items stop
+  // propagation so a click ON the menu doesn't immediately close
+  // it (see below).
+  document.addEventListener('mousedown', (e) => {
+    if (isMenuOpen() && !menuEl.contains(e.target)) {
+      closeMenu();
+    }
+  });
+
+  // Item clicks: dispatch the action, then close. The menu's mousedown
+  // handler stops propagation so the document-level close doesn't
+  // double-fire and so item clicks don't get treated as "outside".
+  menuEl.addEventListener('mousedown', (e) => {
+    e.stopPropagation();
+    const item = e.target.closest('.ctx-menu__item');
+    if (!item) return;
+    const action = item.dataset.action;
+    const fn = MENU_ACTIONS[action];
+    if (!fn) {
+      console.warn(`[pet] unknown menu action "${action}"`);
+      return;
+    }
+    // Close first, then dispatch. Closing first means the menu vanishes
+    // before the (potentially slow) IPC round-trip, which feels instant.
+    closeMenu();
+    fn();
+  });
+
   // ---------------------------------------------------------------- expression requests from main
 
   // Main process can ask the renderer to change expression. V1 has no
@@ -269,6 +402,30 @@
   });
 
   // ---------------------------------------------------------------- boot
+
+  // Boot has to happen *before* the early-return guards below. Until we
+  // await hunter.getExpressions() and populate the renderer's state, we
+  // don't know what expressions are available — so the "no expressions
+  // loaded" check would always fire and the pet would never show.
+  //
+  // Why an async boot: getExpressions() is an IPC round-trip to main,
+  // which walks assets/expressions/ and returns the base64 frame bundle.
+  // In a sandboxed renderer we can't read the disk ourselves; main is the
+  // only place that can. The IPC is fast (already cached in main after
+  // first call) so the cost is one round-trip.
+  try {
+    EXPRESSIONS = await hunter.getExpressions();
+    EXPRESSION_NAMES = Object.keys(EXPRESSIONS);
+    // Default expression = first one in the bundle, or 'idle' if present.
+    // We don't hardcode 'idle' because the asset folder might be named
+    // differently in the future (e.g. a local-translation variant).
+    DEFAULT_EXPRESSION = EXPRESSION_NAMES.includes('idle')
+      ? 'idle'
+      : EXPRESSION_NAMES[0];
+  } catch (err) {
+    console.error('[pet] failed to load expressions from main:', err);
+    return;
+  }
 
   if (EXPRESSION_NAMES.length === 0) {
     console.error('[pet] no expressions loaded; check assets/expressions/');

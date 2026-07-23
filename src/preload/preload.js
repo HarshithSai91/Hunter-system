@@ -11,109 +11,56 @@
  * The renderer never has access to `require`, `process`, `fs`, `ipcRenderer`,
  * or any Node API. The bridge is the only door in.
  *
- * One thing preload *does* do that the renderer can't: read the assets
- * directory and bake a list of available expressions + frame filenames into
- * the bridge. This is because the sandboxed renderer cannot fetch() file://
- * URLs. Doing it here keeps the renderer simple and the data live (you can
- * drop new PNGs in assets/expressions/ and the renderer will see them after
- * a restart — no rebuild).
+ * Asset bundle: this script does NOT read assets/expressions/ directly.
+ * In Electron's sandboxed renderer (sandbox: true in window.js), preload
+ * can only require a tiny allow-list of modules. `fs` and `path` are not
+ * on it. So we expose a `getExpressions()` method that IPC-fetches the
+ * bundle from the main process on demand. Main has full Node access and
+ * does the actual directory walk.
  */
 
-const fs = require('fs');
-const path = require('path');
 const { contextBridge, ipcRenderer } = require('electron');
-const IPC = require('../shared/ipc-channels.js');
 
-/**
- * Walk the assets/expressions/ directory and produce a manifest of
- * expressions the renderer can show.
+/*
+ * IPC channel names. These are duplicated from src/shared/ipc-channels.js.
  *
- * For each subfolder:
- *   - read manifest.json (or use defaults)
- *   - list frame_*.png files
- *   - produce { name, label, frameDurationMs, loop, frames: [base64 data URIs] }
+ * Why duplicated: this script runs as a *sandboxed* preload (sandbox: true
+ * in window.js). Sandboxed preload can only require from a tiny built-in
+ * allow-list: electron, events, timers, url, os. It CANNOT require a
+ * sibling file in the project. The shared module has to be loaded by
+ * main.js, which has full Node access.
  *
- * The frames are returned as base64 data URIs so the renderer can stick
- * them straight into <img src="..."> without any fetch(). The trade-off
- * is memory: all frames live in JS as base64 strings. For a v1 pet
- * (~6 expressions × ~4 frames × ~200KB) this is well under 5MB.
+ * If you change a channel name here, also change it in the shared
+ * channels file. The two must stay in sync; if they drift, the renderer
+ * calls a channel the main process never registered, and the call
+ * silently no-ops or errors depending on the IPC direction.
+ *
+ * NOTE: keep the literal require path out of this comment. The Electron
+ * sandbox bundler statically scans for require() calls and will treat a
+ * string match in a comment as a real dependency, breaking the build.
  */
-function loadExpressions() {
-  const expressionsDir = path.join(__dirname, '..', '..', 'assets', 'expressions');
-  const out = {};
-
-  let entries;
-  try {
-    entries = fs.readdirSync(expressionsDir, { withFileTypes: true });
-  } catch (e) {
-    console.warn('[preload] could not read assets/expressions:', e.message);
-    return out;
-  }
-
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const name = entry.name;
-    const dir = path.join(expressionsDir, name);
-
-    // Read manifest
-    let manifest = {
-      name,
-      label: name,
-      frameDurationMs: 200,
-      loop: true,
-      frames: null, // null -> use default frame_001..frame_010 list
-    };
-    try {
-      const m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-      manifest = { ...manifest, ...m, name }; // folder name wins
-    } catch (_) {
-      // No manifest or invalid JSON: use defaults.
-    }
-
-    // Resolve frame filenames
-    let frameFiles = manifest.frames;
-    if (!frameFiles || frameFiles.length === 0) {
-      // Default: look for frame_001.png up to frame_010.png
-      frameFiles = [];
-      for (let i = 1; i <= 10; i++) {
-        const fname = `frame_${String(i).padStart(3, '0')}.png`;
-        if (fs.existsSync(path.join(dir, fname))) frameFiles.push(fname);
-        else if (frameFiles.length > 0) break; // stop at first gap after at least one frame
-      }
-      if (frameFiles.length === 0) continue; // no frames, skip this expression
-    }
-
-    // Load each frame as a base64 data URI
-    const frames = frameFiles.map((fname) => {
-      const full = path.join(dir, fname);
-      try {
-        const buf = fs.readFileSync(full);
-        return `data:image/png;base64,${buf.toString('base64')}`;
-      } catch (e) {
-        console.warn(`[preload] failed to read ${full}:`, e.message);
-        return null;
-      }
-    }).filter(Boolean);
-
-    if (frames.length === 0) continue;
-    out[name] = {
-      label: manifest.label,
-      frameDurationMs: manifest.frameDurationMs,
-      loop: manifest.loop,
-      frames,
-    };
-  }
-
-  return out;
-}
-
-// Load expressions once at preload time. This is the snapshot the renderer
-// will see for the lifetime of the window.
-const EXPRESSIONS = loadExpressions();
+const IPC = {
+  SETTINGS_GET:           'settings:get',
+  SETTINGS_UPDATE:        'settings:update',
+  WINDOW_MOVE:            'window:move',
+  WINDOW_MOVE_BY:         'window:move-by',
+  WINDOW_HIDE:            'window:hide',
+  WINDOW_SHOW:            'window:show',
+  WINDOW_RESET_POS:       'window:reset-pos',
+  WINDOW_QUIT:            'window:quit',
+  WINDOW_OPEN_SETTINGS:   'window:open-settings',
+  EXPRESSION_SET:         'expression:set',
+  EXPRESSIONS_GET:        'expressions:get',
+};
 
 contextBridge.exposeInMainWorld('hunter', {
   // --- assets / expressions --------------------------------------------
-  expressions: EXPRESSIONS,
+  /**
+   * Returns a Promise<{ [name]: { frames, frameDurationMs, loop, label } }>.
+   * The bundle is built once at app startup in main and cached; this
+   * call is cheap (an IPC round-trip + a structured-clone of the cache).
+   */
+  getExpressions: () => ipcRenderer.invoke(IPC.EXPRESSIONS_GET),
 
   // --- settings ----------------------------------------------------------
   settings: {

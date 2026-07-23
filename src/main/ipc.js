@@ -10,16 +10,31 @@
  */
 
 const { ipcMain, app } = require('electron');
+const path = require('path');
 const IPC = require('../shared/ipc-channels.js');
+const { loadAllExpressions } = require('./asset-loader.js');
 
 /**
  * @param {object} ctx
  * @param {import('./settings-store').SettingsStore} ctx.settingsStore
  * @param {import('./window').PetWindow} ctx.petWindow
  * @param {import('./settings-window').SettingsWindow} [ctx.settingsWindow]   // optional in M1
+ * @param {string} ctx.assetsRoot  absolute path to the assets/expressions folder
  * @param {() => void} ctx.quitApp
  */
-function registerIpcHandlers({ settingsStore, petWindow, settingsWindow, quitApp }) {
+function registerIpcHandlers({ settingsStore, petWindow, settingsWindow, assetsRoot, quitApp }) {
+  // Load expressions once at startup and cache. The renderer will fetch
+  // this bundle over IPC. We resolve the path relative to the project
+  // root unless an absolute path was passed in.
+  const resolvedAssetsRoot = path.isAbsolute(assetsRoot)
+    ? assetsRoot
+    : path.join(app.getAppPath(), assetsRoot);
+  const EXPRESSIONS = loadAllExpressions(resolvedAssetsRoot);
+  console.log(`[ipc] loaded ${Object.keys(EXPRESSIONS).length} expressions from ${resolvedAssetsRoot}`);
+
+  // ------------------------------------------------------ asset bundle
+  ipcMain.handle(IPC.EXPRESSIONS_GET, () => EXPRESSIONS);
+
   // ------------------------------------------------------ settings
   ipcMain.handle(IPC.SETTINGS_GET, () => {
     return settingsStore.read();

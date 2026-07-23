@@ -25,6 +25,20 @@
       <img id="pet-frame" class="pet__frame" alt="" draggable="false" />
     </div>
 
+    <!--
+      Right-click context menu. Hidden by default; pet.js positions and
+      shows it on `contextmenu`. Each <li> carries a data-action that
+      pet.js maps to a window.hunter.window.* call. We use a <ul> for
+      semantic correctness (it's a list of choices).
+    -->
+    <ul id="ctx-menu" class="ctx-menu" role="menu" hidden>
+      <li class="ctx-menu__item" role="menuitem" data-action="hide">Hide</li>
+      <li class="ctx-menu__item" role="menuitem" data-action="settings">Settings…</li>
+      <li class="ctx-menu__item" role="menuitem" data-action="resetPos">Reset Position</li>
+      <li class="ctx-menu__sep" role="separator"></li>
+      <li class="ctx-menu__item ctx-menu__item--danger" role="menuitem" data-action="quit">Quit</li>
+    </ul>
+
     <script src="pet.js"></script>
   </body>
 </html>
