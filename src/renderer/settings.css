@@ -1,0 +1,125 @@
+/*
+ * settings.css
+ *
+ * Styling for the settings popover window. The window is frameless with
+ * macOS vibrancy ('popover' material), so:
+ *   - The body is mostly transparent to let the vibrancy show through.
+ *   - We add a subtle inner border-radius and a small margin so the
+ *     popover looks like a real macOS panel.
+ *   - We do NOT use a solid background color — the vibrancy IS the
+ *     background. We only set text colors and control styling.
+ */
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+               "Helvetica Neue", sans-serif;
+  font-size: 13px;
+  color: #1d1d1f;
+  cursor: default;
+}
+
+/*
+ * The main panel. We give it a 1px transparent border that becomes
+ * visible only when the vibrancy has fully rendered — acts as a
+ * subtle separator between content and the desktop.
+ *
+ * Note: the window is 360x240; we use 100% of it. The .settings padding
+ * creates the inner whitespace.
+ */
+.settings {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 18px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  /*
+   * Subtle rounded corner overlay. vibrancy is rectangular; we add
+   * the rounding with a clip-path so any future shadow / outline
+   * stays clipped to the rounded shape.
+   */
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.settings__title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  /*
+   * Subtle bottom divider. rgba(0,0,0,0.1) is visible on both light
+   * and dark vibrancy materials — the alpha means it works in both
+   * light and dark mode without explicit color tokens.
+   */
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.settings__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings__row--buttons {
+  margin-top: auto;       /* push to the bottom of the panel */
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.settings__label {
+  width: 64px;            /* fixed so all rows line up */
+  flex: 0 0 64px;
+  color: rgba(0, 0, 0, 0.78);
+}
+
+.settings__slider {
+  flex: 1;
+  /* Native slider; macOS WebKit styles it appropriately. */
+  accent-color: #2a78ff;  /* the same blue used in the pet's context menu */
+}
+
+.settings__value {
+  width: 44px;            /* fixed so the slider doesn't reflow as % changes */
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: rgba(0, 0, 0, 0.55);
+  font-size: 12px;
+}
+
+.settings__btn {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  background: rgba(255, 255, 255, 0.6);
+  color: #1d1d1f;
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color 60ms ease, border-color 60ms ease;
+}
+
+.settings__btn:hover {
+  background: rgba(255, 255, 255, 0.85);
+  border-color: rgba(0, 0, 0, 0.22);
+}
+
+.settings__btn:active {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.settings__btn:focus-visible {
+  outline: 2px solid #2a78ff;
+  outline-offset: 1px;
+}

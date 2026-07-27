@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      Same CSP as the pet window. 'unsafe-inline' for styles is needed
+      because the CSS file lives in the same dir as pet.css and we let
+      the same-origin stylesheet apply.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';"
+    />
+    <title>Hunter Settings</title>
+    <link rel="stylesheet" href="settings.css" />
+  </head>
+  <body>
+    <!--
+      The window is frameless + macOS vibrancy. The body has a soft
+      background that lets the vibrancy bleed through at the edges.
+      Everything inside #settings-root is the actual UI surface.
+    -->
+    <main id="settings-root" class="settings">
+      <header class="settings__title">Hunter Settings</header>
+
+      <section class="settings__row">
+        <label class="settings__label" for="opacity">Opacity</label>
+        <input
+          id="opacity"
+          class="settings__slider"
+          type="range"
+          min="30"
+          max="100"
+          step="1"
+          value="100"
+        />
+        <span id="opacity-value" class="settings__value">100%</span>
+      </section>
+
+      <section class="settings__row settings__row--buttons">
+        <button id="reset-pos" class="settings__btn" type="button">
+          Reset Position
+        </button>
+        <button id="close-btn" class="settings__btn" type="button">
+          Close
+        </button>
+      </section>
+    </main>
+
+    <script src="settings.js"></script>
+  </body>
+</html>

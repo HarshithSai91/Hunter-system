@@ -18,11 +18,15 @@ const { loadAllExpressions } = require('./asset-loader.js');
  * @param {object} ctx
  * @param {import('./settings-store').SettingsStore} ctx.settingsStore
  * @param {import('./window').PetWindow} ctx.petWindow
- * @param {import('./settings-window').SettingsWindow} [ctx.settingsWindow]   // optional in M1
+ * @param {() => import('./settings-window').SettingsWindow} ctx.getSettingsWindow
+ *        Lazy factory: invoked the first time the renderer asks to open
+ *        settings. Returns the same SettingsWindow instance on subsequent
+ *        calls. The settings window is not constructed at app startup —
+ *        we don't pay its cost until the user actually clicks "Settings".
  * @param {string} ctx.assetsRoot  absolute path to the assets/expressions folder
  * @param {() => void} ctx.quitApp
  */
-function registerIpcHandlers({ settingsStore, petWindow, settingsWindow, assetsRoot, quitApp }) {
+function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, assetsRoot, quitApp }) {
   // Load expressions once at startup and cache. The renderer will fetch
   // this bundle over IPC. We resolve the path relative to the project
   // root unless an absolute path was passed in.
@@ -77,7 +81,13 @@ function registerIpcHandlers({ settingsStore, petWindow, settingsWindow, assetsR
   });
 
   ipcMain.on(IPC.WINDOW_OPEN_SETTINGS, () => {
-    if (settingsWindow) settingsWindow.open();
+    // Lazy: first call constructs the SettingsWindow (and its BrowserWindow,
+    // preload, etc); subsequent calls just open() the existing one.
+    // settings-window.js:open() is idempotent — if already visible, it
+    // just refocuses. So this handler is safe to spam.
+    if (typeof getSettingsWindow === 'function') {
+      getSettingsWindow().open();
+    }
   });
 
   ipcMain.on(IPC.WINDOW_QUIT, () => {

@@ -20,8 +20,10 @@
 const { app, Menu } = require('electron');
 const path = require('path');
 const { PetWindow } = require('./window.js');
+const { SettingsWindow } = require('./settings-window.js');
 const { SettingsStore } = require('./settings-store.js');
 const { registerIpcHandlers } = require('./ipc.js');
+const { PythonBridge, resolvePythonPath } = require('./python-bridge.js');
 
 // Single-instance lock: clicking the app icon twice shouldn't launch two
 // pets. On second launch, focus the existing pet window.
@@ -33,6 +35,16 @@ if (!gotLock) {
 
 let petWindow = null;
 let settingsStore = null;
+// SettingsWindow is lazily constructed on first open request (see ipc.js
+// WINDOW_OPEN_SETTINGS handler). We hold a reference so the instance is
+// reused for the life of the app — opening settings twice is a show()
+// of the same window, not a new one.
+let settingsWindow = null;
+// PythonBackend is the v2 child process. Started in app.whenReady(),
+// stopped in app.on('before-quit'). The bridge writes the chosen port
+// to userData/python-port.json so the http-client (and any future
+// standalone consumer) can find it.
+let pythonBridge = null;
 
 function quitApp() {
   // Flush any pending save, then quit.
@@ -73,13 +85,28 @@ app.whenReady().then(() => {
     petWindow.setOpacity(initial.window.opacity);
   }
 
-  // 4. Register IPC handlers. Settings window doesn't exist yet in M1;
-  //    we pass undefined and the handler will no-op.
+  // 4. Register IPC handlers. The settings window is a lazy singleton —
+  //    we pass a factory that constructs it on first open() and returns
+  //    the same instance thereafter. The factory closes over `petWindow`
+  //    so the popover can anchor to the pet's current screen position.
   //    assetsRoot is resolved relative to the app path inside ipc.js.
   registerIpcHandlers({
     settingsStore,
     petWindow,
-    settingsWindow: undefined,
+    getSettingsWindow: () => {
+      if (!settingsWindow || settingsWindow.win.isDestroyed()) {
+        settingsWindow = new SettingsWindow({
+          getPetPos: () => {
+            if (!petWindow || !petWindow.win || petWindow.win.isDestroyed()) {
+              return null;
+            }
+            const [x, y] = petWindow.win.getPosition();
+            return [x, y];
+          },
+        });
+      }
+      return settingsWindow;
+    },
     assetsRoot: 'assets/expressions',
     quitApp,
   });
@@ -92,6 +119,62 @@ app.whenReady().then(() => {
   }
 
   petWindow.show();
+
+  // 6. Start the v2 Python backend. We don't block petWindow.show() on
+  //    this — the pet is fully functional without Python (it just stays
+  //    on the idle expression). If the bridge fails to start (e.g. a
+  //    missing dep), we log and continue; v2's polling will fail at
+  //    request time and show the degraded state in the renderer.
+  pythonBridge = new PythonBridge({
+    pythonPath: resolvePythonPath(),
+    mainPath: path.join(app.getAppPath(), 'python', 'main.py'),
+    userDataDir: app.getPath('userData'),
+    onEvent: (event) => {
+      // Bridge events are visible in the main-process console. v2's
+      // polling layer (M2.3) will also surface failures to the renderer
+      // via http-client errors; this is just the main-process breadcrumb.
+      if (event.type === 'ready') {
+        console.log(`[main] python backend ready on port ${event.detail.port}`);
+      } else if (event.type === 'error') {
+        console.warn('[main] python backend error:', event.detail?.message || event.detail);
+      } else if (event.type === 'exit') {
+        console.warn(`[main] python backend exited (code=${event.detail?.code}, signal=${event.detail?.signal})`);
+      }
+    },
+  });
+  // We intentionally don't await this — a slow Python start shouldn't
+  // delay the pet showing. The renderer can poll /health once the bridge
+  // fires 'ready'. If start() rejects, the next IPC call will surface
+  // the error.
+  pythonBridge.start().catch((err) => {
+    console.warn('[main] python bridge failed to start:', err.message);
+  });
+});
+
+// Flag set to true once the Python backend has been stopped during the
+// current quit cycle. before-quit uses it to avoid re-entering the
+// stop() path on the second app.quit() call (see below).
+let pythonBridgeStopped = false;
+
+app.on('before-quit', async (event) => {
+  // Stop the Python backend before Electron exits. The bridge sends
+  // SIGTERM; the child gets a 500ms grace window before we move on.
+  //
+  // Why a re-quit dance: app.on('before-quit') is sync; if we just
+  // await stop() here, Electron's teardown races with us. The reliable
+  // pattern is to preventDefault on the first quit, do async work, then
+  // call app.quit() again with the flag set so the handler is a no-op
+  // the second time around.
+  if (!pythonBridge || pythonBridgeStopped) return;
+  event.preventDefault();
+  pythonBridgeStopped = true;
+  try {
+    await pythonBridge.stop();
+  } catch (err) {
+    console.warn('[main] python bridge stop failed:', err.message);
+  }
+  pythonBridge = null;
+  app.quit();
 });
 
 app.on('window-all-closed', () => {
