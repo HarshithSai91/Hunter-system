@@ -1,0 +1,23 @@
+# Hunter System Python deps.
+#
+# Install with:
+#   pip3 install --user -r python/requirements.txt
+#
+# Why --user: we don't want a system-level pip install on macOS, and we
+# don't want a venv (per the M2.1 decision). --user puts everything under
+# ~/Library/Python/<ver>/lib/python/site-packages which the system
+# python3 already has on sys.path.
+
+# Web server. See python/main.py for the "why Flask" reasoning.
+Flask>=3.0
+
+# pyobjc bridges to the macOS native APIs we use in monitor.py (M2.2).
+# - Cocoa gives us NSWorkspace (frontmostApplication, runningApplications).
+# - Quartz gives us CGEventSourceSecondsSinceLastEventType (idle time)
+#   and (later) CGWindowListCopyWindowInfo for window titles.
+# We pin to >= 10.0 because the bridged APIs we use are stable since
+# pyobjc 10; older versions still work but force us to spell out the
+# NS prefix on every type.
+pyobjc-core>=10.0
+pyobjc-framework-Cocoa>=10.0
+pyobjc-framework-Quartz>=10.0

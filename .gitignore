@@ -15,3 +15,11 @@ settings.local.json
 .vscode/
 .idea/
 *.swp
+
+# Python (v2 backend)
+__pycache__/
+*.pyc
+
+# Runtime artifacts in userData/ — defensive, in case any of these
+# ever point at a path inside the repo.
+python-port.json

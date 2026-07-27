@@ -24,6 +24,7 @@ const { SettingsWindow } = require('./settings-window.js');
 const { SettingsStore } = require('./settings-store.js');
 const { registerIpcHandlers } = require('./ipc.js');
 const { PythonBridge, resolvePythonPath } = require('./python-bridge.js');
+const { pythonStatus } = require('./python-status.js');
 
 // Single-instance lock: clicking the app icon twice shouldn't launch two
 // pets. On second launch, focus the existing pet window.
@@ -134,6 +135,15 @@ app.whenReady().then(() => {
       // polling layer (M2.3) will also surface failures to the renderer
       // via http-client errors; this is just the main-process breadcrumb.
       if (event.type === 'ready') {
+        // Initialize the python-status singleton now that the bridge
+        // has the port. The HttpClient is constructed lazily here so
+        // the pet window doesn't pay any cost for the python backend
+        // beyond the bridge spawn. M2.2/M2.3 will call getClient() on
+        // the singleton to talk to the backend.
+        pythonStatus.init({
+          port: event.detail.port,
+          portFile: path.join(app.getPath('userData'), 'python-port.json'),
+        });
         console.log(`[main] python backend ready on port ${event.detail.port}`);
       } else if (event.type === 'error') {
         console.warn('[main] python backend error:', event.detail?.message || event.detail);
