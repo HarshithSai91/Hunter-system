@@ -29,6 +29,7 @@ Why no window-title detection:
 from __future__ import annotations
 
 import logging
+import os
 import time
 from datetime import datetime, timezone
 from typing import Optional, TypedDict
@@ -42,6 +43,21 @@ from Quartz import (  # provided by pyobjc-framework-Quartz
 
 
 log = logging.getLogger("hunter.monitor")
+
+
+# Bundle IDs we should NEVER report as "frontmost", because they are us.
+# If the pet window has focus (which it does on launch — focusable: true is
+# required for transparent frameless windows on macOS), NSWorkspace reports
+# the Electron app's bundle ID. Without filtering, the pet would see itself
+# as the user's "frontmost app" and get_state() would return idle for what
+# is actually "user is in Chrome behind the pet."
+#
+# Default Electron bundle ID is com.github.Electron. We override it via the
+# HUNTER_ELECTRON_BUNDLE_ID env var so a packaged build can set its own
+# productName without code changes here.
+_SELF_BUNDLE_IDS: frozenset[str] = frozenset({
+    os.environ.get("HUNTER_ELECTRON_BUNDLE_ID", "com.github.Electron"),
+})
 
 
 # --- detector lists ---------------------------------------------------------
@@ -167,7 +183,10 @@ def _frontmost_app() -> FrontmostApp:
     """Return the frontmost app's bundle ID and display name.
 
     Returns {bundleId: None, name: None} on any error (locked screen, no
-    GUI session, NSWorkspace throwing). Never raises.
+    GUI session, NSWorkspace throwing). Also returns None when the
+    frontmost app is the pet itself (see _SELF_BUNDLE_IDS) — otherwise
+    the pet would see itself as the user's frontmost app whenever it
+    has focus. Never raises.
     """
     try:
         ns_app = NSWorkspace.sharedWorkspace().frontmostApplication()
@@ -190,6 +209,12 @@ def _frontmost_app() -> FrontmostApp:
     except Exception as err:  # noqa: BLE001
         log.warning("localizedName() raised: %s", err)
         name = None
+
+    # Filter self: if the pet is frontmost, report nothing — same shape as
+    # locked screen. The pet renders idle, which is correct (we can't
+    # infer what the user is "really" doing behind the alwaysOnTop window).
+    if bundle_id in _SELF_BUNDLE_IDS:
+        return {"bundleId": None, "name": None}
 
     return {"bundleId": bundle_id, "name": name}
 

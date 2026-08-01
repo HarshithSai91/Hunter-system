@@ -31,6 +31,12 @@ const IPC = {
   // dir from preload because Electron's sandboxed renderer cannot require
   // 'fs'/'path'. Main has full Node access and does the read.
   EXPRESSIONS_GET:  'expressions:get',
+
+  // v2 monitoring: renderer polls the python backend's /state snapshot.
+  // Pull, not push — the renderer is the source of truth for cadence
+  // (M2.3 D1). Main-process handler in ipc.js calls
+  // pythonStatus.getClient().getJson('/state') and re-throws on failure.
+  STATE_GET:        'state:get',
 };
 
 module.exports = IPC;

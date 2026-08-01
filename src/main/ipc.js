@@ -25,8 +25,13 @@ const { loadAllExpressions } = require('./asset-loader.js');
  *        we don't pay its cost until the user actually clicks "Settings".
  * @param {string} ctx.assetsRoot  absolute path to the assets/expressions folder
  * @param {() => void} ctx.quitApp
+ * @param {import('./python-status').PythonStatus} ctx.pythonStatus
+ *        Singleton wrapper around the HttpClient. The STATE_GET handler
+ *        calls .getClient().getJson('/state') on it. If the bridge never
+ *        reached 'ready', .getClient() throws PythonNotReadyError — we
+ *        log and re-throw so the renderer sees a meaningful error.
  */
-function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, assetsRoot, quitApp }) {
+function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, assetsRoot, quitApp, pythonStatus }) {
   // Load expressions once at startup and cache. The renderer will fetch
   // this bundle over IPC. We resolve the path relative to the project
   // root unless an absolute path was passed in.
@@ -103,6 +108,37 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
     // listener via the preload bridge.
     if (petWindow && petWindow.win && !petWindow.win.isDestroyed()) {
       petWindow.win.webContents.send(IPC.EXPRESSION_SET, expression);
+    }
+  });
+
+  // ------------------------------------------------------ v2 monitoring
+  // Pull-based: the renderer calls invoke('state:get') on its 5s polling
+  // timer. We forward to the python backend and re-throw on failure so
+  // the renderer can detect "no data" and keep the current expression.
+  //
+  // Why re-throw instead of returning { error: 'not-ready' }: the renderer's
+  // try/catch around hunter.state.get() is the natural place to handle
+  // failure. A typed error envelope would force the renderer to also
+  // check the response shape. One way or the other — we picked re-throw.
+  ipcMain.handle(IPC.STATE_GET, async () => {
+    let client;
+    try {
+      client = pythonStatus.getClient();
+    } catch (err) {
+      // pythonStatus.getClient() throws PythonNotReadyError if the bridge
+      // never reached 'ready'. Common during the first ~200ms-2s after app
+      // start (Flask cold start). Renderer treats this as "no data."
+      console.warn('[main] state:get python backend not ready:', err.message);
+      throw err;
+    }
+    try {
+      return await client.getJson('/state');
+    } catch (err) {
+      // TimeoutError, HttpError, ECONNREFUSED — python started but died, or
+      // the bridge is mid-restart. Same renderer treatment as not-ready:
+      // log once and re-throw.
+      console.warn(`[main] state:get ${err.name || 'error'}:`, err.message);
+      throw err;
     }
   });
 }

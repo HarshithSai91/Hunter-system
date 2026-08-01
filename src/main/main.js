@@ -110,6 +110,7 @@ app.whenReady().then(() => {
     },
     assetsRoot: 'assets/expressions',
     quitApp,
+    pythonStatus,
   });
 
   // 5. On macOS, hide the default menu bar — we'll add a custom one in M5.

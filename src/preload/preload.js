@@ -51,6 +51,7 @@ const IPC = {
   WINDOW_OPEN_SETTINGS:   'window:open-settings',
   EXPRESSION_SET:         'expression:set',
   EXPRESSIONS_GET:        'expressions:get',
+  STATE_GET:              'state:get',
 };
 
 contextBridge.exposeInMainWorld('hunter', {
@@ -73,6 +74,18 @@ contextBridge.exposeInMainWorld('hunter', {
      * @param {object} patch
      */
     update: (patch) => ipcRenderer.invoke(IPC.SETTINGS_UPDATE, patch),
+  },
+
+  // --- v2 monitoring ------------------------------------------------------
+  state: {
+    /**
+     * Pull the current productivity snapshot from the python backend.
+     * Resolves to { frontmostApp, isCoding, idleSeconds, isDistracted, at }
+     * on success. Rejects with an Error on any failure (python not ready,
+     * timeout, http error, etc.) — callers should treat a rejected promise
+     * as "no data this tick" and keep the current expression.
+     */
+    get: () => ipcRenderer.invoke(IPC.STATE_GET),
   },
 
   // --- window control ----------------------------------------------------

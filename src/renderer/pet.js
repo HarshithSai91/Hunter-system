@@ -82,6 +82,102 @@
   // would double the frame rate.
   let timer = null;
 
+  // ---------------------------------------------------------------- v2 monitoring
+
+  // Polling cadence for /state. 5s matches the M2.3 plan: reactive enough
+  // that the pet visibly responds within a few seconds of switching apps,
+  // lazy enough that you don't see flicker between expressions on brief
+  // app switches. Hardcoded for now; settings-override is a future task.
+  const POLL_INTERVAL_MS = 5000;
+
+  // One-shot flag: log "python not ready" / "lost connection" at most once
+  // per session. Without this, the console fills up at 12 lines/minute
+  // when the backend is down.
+  let backendWarned = false;
+
+  // The setInterval handle for /state polling. null = not running. We
+  // pause this during drag and while the document is hidden, then resume
+  // (with an immediate poll) on release / visibilitychange.
+  let pollTimer = null;
+
+  /**
+   * Pure function: map a /state snapshot to one of our expression names.
+   *
+   * Precedence (M2.3 D4):
+   *   isDistracted > isCoding > idleSeconds > idle
+   *
+   * "isCoding" and "isDistracted" win over idle, so "you're in VS Code but
+   * idle for 90s reading docs" stays focused. "You're in Chrome but idle
+   * for 90s reading docs" stays angry. Only fully-unclassified + idle
+   * falls through to sleeping / idle.
+   *
+   * @param {object} state  the /state JSON
+   * @returns {string}      one of 'angry' | 'focused' | 'sleeping' | 'idle'
+   */
+  function stateToExpression(state) {
+    if (!state) return 'idle';
+    if (state.isDistracted) return 'angry';
+    if (state.isCoding) return 'focused';
+    if (typeof state.idleSeconds === 'number' && state.idleSeconds > 60) return 'sleeping';
+    return 'idle';
+  }
+
+  /**
+   * One poll cycle: ask main for /state, apply it if valid. Returns
+   * silently on any error. Logs once if the backend is unreachable.
+   *
+   * @returns {Promise<void>}
+   */
+  async function pollOnce() {
+    if (!hunter.state || typeof hunter.state.get !== 'function') {
+      // Bridge not built yet — happens for the first few ms of boot. Skip.
+      return;
+    }
+    let state;
+    try {
+      state = await hunter.state.get();
+    } catch (err) {
+      // Any failure: log once, keep current expression. Renderer never
+      // throws to the user for monitoring failures.
+      if (!backendWarned) {
+        const msg = err && err.message ? err.message : String(err);
+        console.warn(`[pet] monitoring unavailable, staying on last expression: ${msg}`);
+        backendWarned = true;
+      }
+      return;
+    }
+    if (!state || typeof state !== 'object') {
+      // Malformed response — same treatment as failure.
+      if (!backendWarned) {
+        console.warn('[pet] monitoring returned invalid payload, staying on last expression');
+        backendWarned = true;
+      }
+      return;
+    }
+    const expr = stateToExpression(state);
+    setExpression(expr);
+  }
+
+  /**
+   * Start the polling interval. No-op if already running. Called after
+   * boot, after a drag release, and on visibilitychange-to-visible.
+   */
+  function startPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(pollOnce, POLL_INTERVAL_MS);
+  }
+
+  /**
+   * Stop the polling interval. Called on drag start and on
+   * visibilitychange-to-hidden. Idempotent.
+   */
+  function stopPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
   // ---------------------------------------------------------------- core: render
 
   /**
@@ -215,6 +311,13 @@
     if (!dragState.hasMoved && Math.abs(dx) < 2 && Math.abs(dy) < 2) {
       return; // sub-pixel jitter
     }
+    if (!dragState.hasMoved) {
+      // First real movement — the drag is committed now. Pause monitoring
+      // polling so the pet stays on 'walking' for the duration of the drag.
+      // A poll firing mid-drag could otherwise try to override 'walking'
+      // with whatever the frontmost app happens to be, which feels jittery.
+      stopPolling();
+    }
     dragState.hasMoved = true;
     if (hunter.window) {
       hunter.window.moveBy(dx, dy);
@@ -224,6 +327,7 @@
   }
 
   function onMouseUp() {
+    const wasDragging = dragState && dragState.hasMoved;
     dragState = null;
     window.removeEventListener('mousemove', onMouseMove);
     window.removeEventListener('mouseup', onMouseUp);
@@ -236,6 +340,13 @@
       setExpression(DEFAULT_EXPRESSION);
     }
     preDragExpression = null;
+    // If we paused polling during a real drag, resume it now — and do an
+    // immediate poll so the pet reacts right away instead of waiting up
+    // to 5s for the next interval tick.
+    if (wasDragging) {
+      startPolling();
+      pollOnce();
+    }
   }
 
   document.addEventListener('mousedown', onMouseDown);
@@ -399,6 +510,10 @@
     setExpression: (name) => setExpression(name),
     /** What is currently playing. */
     getCurrent: () => ({ name: current.name, index: current.index, total: current.frames.length }),
+    /** Force one /state poll and apply the mapping. Useful from devtools. */
+    pollOnce: () => pollOnce(),
+    /** Run the /state -> expression mapping without polling. */
+    mapState: (state) => stateToExpression(state),
   });
 
   // ---------------------------------------------------------------- boot
@@ -433,6 +548,24 @@
   }
 
   setExpression(DEFAULT_EXPRESSION);
+
+  // Start v2 monitoring. The renderer is the source of truth for cadence
+  // (M2.3 D1) — pulling every 5s, pausing on drag / hidden, resuming with
+  // an immediate poll on release / visibilitychange.
+  startPolling();
+
+  // Pause polling while the pet window is hidden or occluded. Resuming
+  // fires an immediate poll so the pet reflects current state on show.
+  // document.hidden is set by Electron when the BrowserWindow is hidden,
+  // minimized, or covered by another window.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopPolling();
+    } else {
+      startPolling();
+      pollOnce();
+    }
+  });
 
   if (hunter.env) {
     console.log('[pet] hunter system online', hunter.env.versions, 'expressions:', EXPRESSION_NAMES);
