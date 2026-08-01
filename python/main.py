@@ -35,6 +35,8 @@ import sys
 
 from flask import Flask, jsonify
 
+from monitor import get_state
+
 
 def _pick_free_port() -> int:
     """Ask the OS for an unused TCP port. Race-prone by design (the port
@@ -59,6 +61,13 @@ def create_app() -> Flask:
     @app.get("/health")
     def health():
         return jsonify({"ok": True})
+
+    # /state returns the current productivity snapshot. M2.3 polls this
+    # every 5s from the renderer; get_state() is cheap (~2ms) and Flask
+    # serves each request in its own thread (threaded=True below).
+    @app.get("/state")
+    def state():
+        return jsonify(get_state())
 
     return app
 
