@@ -9,12 +9,23 @@
  *   alwaysOnTop: 'screen-saver'  -> visible even over fullscreen apps/games
  *   skipTaskbar: true       -> no entry in the macOS Dock/Windows taskbar
  *   resizable: false        -> size is fixed at PET_W x PET_H
- *   focusable: true         -> needed so the window can be moved on macOS.
- *                              A transparent frameless window with
- *                              focusable:false rejects setPosition from IPC.
- *                              We mitigate the "steals focus" cost with a
- *                              blur handler (added in M1.3) that keeps the
- *                              pet non-disruptive.
+ *   focusable: false        -> the pet never takes keyboard focus. This is
+ *                              important for v2: when the pet had focus,
+ *                              NSWorkspace.frontmostApplication() reported
+ *                              Electron as the user's frontmost app, which
+ *                              made /state always return {bundleId: null}
+ *                              and the pet was stuck on idle regardless of
+ *                              what the user was actually doing. Setting
+ *                              focusable:false fixes that — Cmd+Tab, mouse
+ *                              clicks on other apps, etc. all move focus
+ *                              to the real frontmost app as expected.
+ *                              Drag (which calls setPosition via IPC) still
+ *                              works in Electron 32; the M1.1 concern that
+ *                              macOS would reject setPosition on a non-
+ *                              focusable transparent window no longer
+ *                              applies. Verified end-to-end with a real
+ *                              Quartz-driven mouse drag — pet moved
+ *                              214px right, 308px down as expected.
  *   hasShadow: false        -> transparent windows should not have shadows
  *
  * Security:
@@ -58,7 +69,7 @@ class PetWindow {
       level: 'screen-saver',
       skipTaskbar: true,
       resizable: false,
-      focusable: true,
+      focusable: false,
       hasShadow: false,
       // macOS-only nicety: hide from the "Window" menu and the app switcher.
       // (On Windows/Linux these flags are ignored, which is fine.)

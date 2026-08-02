@@ -132,7 +132,8 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
       throw err;
     }
     try {
-      return await client.getJson('/state');
+      const result = await client.getJson('/state');
+      return result;
     } catch (err) {
       // TimeoutError, HttpError, ECONNREFUSED — python started but died, or
       // the bridge is mid-restart. Same renderer treatment as not-ready:
