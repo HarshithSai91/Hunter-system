@@ -71,6 +71,16 @@ class PetWindow {
       resizable: false,
       focusable: false,
       hasShadow: false,
+      // show: false + showInactive() below: by default, a screen-saver-level
+      // window steals focus on show(), regardless of focusable:false. macOS
+      // treats screen-saver-level windows as "panels" that always have focus,
+      // so NSWorkspace.frontmostApplication() would always return Electron
+      // and the v2 monitor would never see the user's real frontmost app.
+      // showInactive() shows the window without giving it focus — the pet
+      // is visible (it stays on top of fullscreen apps because of the
+      // screen-saver level) but it doesn't steal keyboard focus from the
+      // user's actual frontmost app.
+      show: false,
       // macOS-only nicety: hide from the "Window" menu and the app switcher.
       // (On Windows/Linux these flags are ignored, which is fine.)
       ...(process.platform === 'darwin' && {
@@ -110,6 +120,9 @@ class PetWindow {
     });
 
     this.win.loadFile(path.join(__dirname, '..', 'renderer', 'pet.html'));
+
+    // Show without grabbing focus. See the show:false comment above for why.
+    this.win.showInactive();
   }
 
   /**
