@@ -120,7 +120,10 @@ app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
   }
 
-  petWindow.show();
+  // NOTE: petWindow is already shown via showInactive() in the PetWindow
+  // constructor. Calling show() here would steal focus and cause NSWorkspace
+  // to return the wrong frontmost app. Left here commented for reference.
+  // petWindow.show();
 
   // 6. Start the v2 Python backend. We don't block petWindow.show() on
   //    this — the pet is fully functional without Python (it just stays

@@ -13,6 +13,13 @@ const { ipcMain, app } = require('electron');
 const path = require('path');
 const IPC = require('../shared/ipc-channels.js');
 const { loadAllExpressions } = require('./asset-loader.js');
+const { getFrontmostApp } = require('./frontmost-app.js');
+const {
+  CODING_BUNDLE_IDS,
+  DISTRACTOR_BUNDLE_IDS,
+  CODING_IDLE_THRESHOLD_SECONDS,
+  DISTRACTOR_IDLE_THRESHOLD_SECONDS,
+} = require('./detector-lists.js');
 
 /**
  * @param {object} ctx
@@ -131,9 +138,9 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
       console.warn('[main] state:get python backend not ready:', err.message);
       throw err;
     }
+    let result;
     try {
-      const result = await client.getJson('/state');
-      return result;
+      result = await client.getJson('/state');
     } catch (err) {
       // TimeoutError, HttpError, ECONNREFUSED — python started but died, or
       // the bridge is mid-restart. Same renderer treatment as not-ready:
@@ -141,6 +148,25 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
       console.warn(`[main] state:get ${err.name || 'error'}:`, err.message);
       throw err;
     }
+
+    // Override frontmostApp with a live NSWorkspace query from the main
+    // process. The Electron-spawned python child's NSWorkspace sometimes
+    // returns a stale value because macOS attributes focus to the python
+    // child based on what was frontmost when it was spawned. The main
+    // process runs as a regular user app and tracks live focus correctly.
+    // Recompute isCoding/isDistracted against the fresh bundle ID so the
+    // renderer's stateToExpression sees consistent values.
+    const liveApp = await getFrontmostApp();
+    if (liveApp && (liveApp.bundleId || liveApp.name)) {
+      const idle = typeof result.idleSeconds === 'number' ? result.idleSeconds : 0;
+      result = {
+        ...result,
+        frontmostApp: liveApp,
+        isCoding: (liveApp.bundleId && CODING_BUNDLE_IDS.has(liveApp.bundleId) && idle < CODING_IDLE_THRESHOLD_SECONDS),
+        isDistracted: (liveApp.bundleId && DISTRACTOR_BUNDLE_IDS.has(liveApp.bundleId) && idle < DISTRACTOR_IDLE_THRESHOLD_SECONDS),
+      };
+    }
+    return result;
   });
 }
 
