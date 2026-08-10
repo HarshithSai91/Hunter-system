@@ -24,8 +24,13 @@
 const { BrowserWindow, screen } = require('electron');
 const path = require('path');
 
+// M2.4c: bumped height from 240 to 380 so the two new override sections
+// (Coding apps / Distractor apps) fit without scrolling on most displays.
+// Also enabled resizable: true as a safety net for users with many bundle
+// IDs or smaller screens — the body-level scrollbar handles overflow when
+// content exceeds the window.
 const SETTINGS_W = 360;
-const SETTINGS_H = 240;
+const SETTINGS_H = 380;
 
 class SettingsWindow {
   /**
@@ -53,7 +58,7 @@ class SettingsWindow {
       alwaysOnTop: true,
       level: 'floating',
       skipTaskbar: true,
-      resizable: false,
+      resizable: true,        // M2.4c: allow user to enlarge if chips overflow
       focusable: true,        // needed for the slider to take focus
       hasShadow: false,
       // macOS vibrancy. We use the older `vibrancy` flag because Electron

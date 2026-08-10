@@ -51,6 +51,54 @@
         <span id="poll-interval-value" class="settings__value">5s</span>
       </section>
 
+      <!--
+        M2.4c: per-app override lists. Each section is a header +
+        text input + Add button + chip list. Chips are dynamically
+        rendered by settings.js from settings.monitoring.{coding,
+        distractor}BundleIds.
+
+        The text input is the raw bundle ID (e.g. "com.example.MyApp").
+        macOS exposes bundle IDs in /Applications/App.app/Contents/
+        Info.plist's CFBundleIdentifier. No app picker in M2.4c —
+        users who need this feature can find the bundle ID; a future
+        milestone could add a browse-installed-apps picker.
+      -->
+      <section class="settings__section">
+        <div class="settings__section-title">Coding apps</div>
+        <div class="settings__row">
+          <input
+            id="coding-input"
+            class="settings__text-input"
+            type="text"
+            placeholder="com.example.MyApp"
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <button id="coding-add" class="settings__btn settings__btn--small" type="button">
+            Add
+          </button>
+        </div>
+        <div id="coding-chips" class="settings__chips"></div>
+      </section>
+
+      <section class="settings__section">
+        <div class="settings__section-title">Distractor apps</div>
+        <div class="settings__row">
+          <input
+            id="distractor-input"
+            class="settings__text-input"
+            type="text"
+            placeholder="com.example.MyApp"
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <button id="distractor-add" class="settings__btn settings__btn--small" type="button">
+            Add
+          </button>
+        </div>
+        <div id="distractor-chips" class="settings__chips"></div>
+      </section>
+
       <section class="settings__row settings__row--buttons">
         <button id="reset-pos" class="settings__btn" type="button">
           Reset Position

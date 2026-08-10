@@ -22,43 +22,39 @@
  * Tradeoff: osascript takes ~50-100ms per call. We're on a 5s polling
  * cadence, so this is well within budget.
  *
- * Bundle ID is extracted by mapping the app name. We keep a small lookup
- * table for the common cases (Chrome, VS Code, etc.) and fall back to
- * a normalized name when the lookup misses.
+ * M2.4c fix: previously we queried `name` and then mapped friendly name
+ * to bundle ID via a hardcoded NAME_TO_BUNDLE_ID table. That table only
+ * covered ~20 apps — any app not in it (Notes, Calendar, TextEdit, VLC,
+ * user-installed apps) came back with `bundleId: null`, which meant
+ * per-app overrides (and even the defaults!) never matched for those
+ * apps.
+ *
+ * Now we query BOTH `bundle identifier` AND `name` from System Events in
+ * a single osascript call. System Events returns the canonical bundle ID
+ * directly (e.g. "com.apple.Notes" — no guessing). We still keep the
+ * friendly name for logging and as a fallback if the bundle ID query
+ * fails for any reason.
  */
 
 const { execFile } = require('child_process');
 
-const SCRIPT = 'tell application "System Events" to get name of first application process whose frontmost is true';
-
-// Map of display name -> bundle ID for the apps we care about.
-// macOS apps don't always expose bundle ID through System Events, so we
-// translate the friendly name. Apps not in this table fall back to using
-// the lowercased name as the bundle ID, which is what `pgrep`-based
-// detectors do too.
-const NAME_TO_BUNDLE_ID = {
-  'Google Chrome': 'com.google.Chrome',
-  'Safari': 'com.apple.Safari',
-  'Arc': 'company.thebrowser.Browser',
-  'Brave Browser': 'com.brave.Browser',
-  'Firefox': 'org.mozilla.firefox',
-  'Opera': 'com.opera.Opera',
-  'Microsoft Edge': 'com.microsoft.edgemac',
-  'Visual Studio Code': 'com.microsoft.VSCode',
-  'Code': 'com.microsoft.VSCode',           // Sometimes System Events returns "Code"
-  'Cursor': 'com.cursor.Cursor',
-  'Terminal': 'com.apple.Terminal',
-  'iTerm2': 'com.googlecode.iterm2',
-  'Discord': 'com.hnc.Discord',
-  'Slack': 'com.tinyspeck.chatlyio',
-  'Spotify': 'com.spotify.client',
-  'Music': 'com.apple.Music',
-  'IntelliJ IDEA': 'com.jetbrains.intellij',
-  'PyCharm': 'com.jetbrains.pycharm',
-  'WebStorm': 'com.jetbrains.WebStorm',
-  'Sublime Text': 'com.sublimetext.4',
-  'MacVim': 'org.vim.MacVim',
-};
+/**
+ * Single osascript call that returns two tab-separated values:
+ *   <bundle identifier>\t<name>
+ *
+ * Example output:
+ *   "com.apple.Terminal\tTerminal"
+ *
+ * We do this in one call (not two) because each osascript invocation is
+ * ~50-100ms; one call gives us both fields. Tab as separator is safe —
+ * bundle IDs and friendly names don't contain tabs.
+ */
+const SCRIPT = [
+  'tell application "System Events"',
+  '  set proc to first application process whose frontmost is true',
+  '  return (bundle identifier of proc) & tab & (name of proc)',
+  'end tell',
+].join('\n');
 
 /**
  * Query the frontmost app via osascript. Returns { bundleId, name }.
@@ -83,18 +79,32 @@ function getFrontmostApp() {
         resolve({ bundleId: null, name: null });
         return;
       }
-      const name = stdout.trim();
-      if (!name) {
+      const raw = stdout.trim();
+      if (!raw) {
         resolve({ bundleId: null, name: null });
         return;
       }
-      // Filter self: System Events reports "Electron" for the pet. Same
+      // Split on tab. Bundle IDs can be empty for very rare apps; treat
+      // empty as null so downstream `bundleId && ...` checks are honest.
+      const tabIdx = raw.indexOf('\t');
+      let bundleId;
+      let name;
+      if (tabIdx === -1) {
+        // Single field returned (shouldn't happen, but defensive). Treat
+        // the whole thing as a name, leave bundleId null.
+        name = raw;
+        bundleId = null;
+      } else {
+        bundleId = raw.slice(0, tabIdx) || null;
+        name = raw.slice(tabIdx + 1) || null;
+      }
+      // Filter self: System Events reports "Electron" for the pet, and
+      // its bundle ID is something like "com.github.Electron". Same
       // _SELF_BUNDLE_IDS concept as python/monitor.py.
-      if (name === 'Electron') {
+      if (name === 'Electron' || bundleId === 'com.github.Electron') {
         resolve({ bundleId: null, name: null });
         return;
       }
-      const bundleId = NAME_TO_BUNDLE_ID[name] || null;
       resolve({ bundleId, name });
     });
   });

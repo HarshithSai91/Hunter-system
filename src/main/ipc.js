@@ -15,8 +15,8 @@ const IPC = require('../shared/ipc-channels.js');
 const { loadAllExpressions } = require('./asset-loader.js');
 const { getFrontmostApp } = require('./frontmost-app.js');
 const {
-  CODING_BUNDLE_IDS,
-  DISTRACTOR_BUNDLE_IDS,
+  getCodingIds,
+  getDistractorIds,
   CODING_IDLE_THRESHOLD_SECONDS,
   DISTRACTOR_IDLE_THRESHOLD_SECONDS,
 } = require('./detector-lists.js');
@@ -169,14 +169,22 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
     // process runs as a regular user app and tracks live focus correctly.
     // Recompute isCoding/isDistracted against the fresh bundle ID so the
     // renderer's stateToExpression sees consistent values.
+    //
+    // M2.4c: isCoding/isDistractor lists now include user-added bundle
+    // IDs (settings.monitoring.codingBundleIds / distractorBundleIds).
+    // We re-read settings on every poll so changes the user makes in
+    // the popover take effect within one poll cycle (default 5s).
     const liveApp = await getFrontmostApp();
     if (liveApp && (liveApp.bundleId || liveApp.name)) {
       const idle = typeof result.idleSeconds === 'number' ? result.idleSeconds : 0;
+      const settings = settingsStore.read();
+      const codingIds = getCodingIds(settings);
+      const distractorIds = getDistractorIds(settings);
       result = {
         ...result,
         frontmostApp: liveApp,
-        isCoding: (liveApp.bundleId && CODING_BUNDLE_IDS.has(liveApp.bundleId) && idle < CODING_IDLE_THRESHOLD_SECONDS),
-        isDistracted: (liveApp.bundleId && DISTRACTOR_BUNDLE_IDS.has(liveApp.bundleId) && idle < DISTRACTOR_IDLE_THRESHOLD_SECONDS),
+        isCoding: (liveApp.bundleId && codingIds.has(liveApp.bundleId) && idle < CODING_IDLE_THRESHOLD_SECONDS),
+        isDistracted: (liveApp.bundleId && distractorIds.has(liveApp.bundleId) && idle < DISTRACTOR_IDLE_THRESHOLD_SECONDS),
       };
     }
     return result;

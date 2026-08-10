@@ -38,8 +38,15 @@ const DEFAULT_SETTINGS = {
   // renderer in pet.js; main never reads it directly. Range 1000-30000ms.
   // Thresholds are listed here too even though main has its own copy in
   // detector-lists.js — both must agree, see detector-lists.js header.
+  //
+  // codingBundleIds and distractorBundleIds (M2.4c) are user-added bundle
+  // IDs that union with the defaults in detector-lists.js. Add-only: users
+  // cannot delete entries from the default lists (see detector-lists.js
+  // for why). Empty arrays mean "use only the defaults".
   monitoring: {
     pollIntervalMs: 5000,
+    codingBundleIds: [],
+    distractorBundleIds: [],
   },
   // Future: xp, level, rank, quests, etc. live here in v3.
 };

@@ -16,7 +16,20 @@ html, body {
   width: 100%;
   height: 100%;
   background: transparent;
-  overflow: hidden;
+  /*
+   * M2.4c: changed from `overflow: hidden` to `overflow-y: auto`.
+   * The pre-M2.4c popover fit comfortably in 360x240 with overflow
+   * hidden (no scrollbar needed). The two new override sections
+   * (Coding apps / Distractor apps, each with input + chip list)
+   * push content past 240px on most displays, so we enable vertical
+   * scrolling. `overflow-x: hidden` keeps horizontal clipping — we
+   * don't want a horizontal scrollbar.
+   *
+   * Custom scrollbar styling for macOS WebKit matches the
+   * translucent vibrancy aesthetic.
+   */
+  overflow-x: hidden;
+  overflow-y: auto;
   user-select: none;
   -webkit-user-select: none;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text",
@@ -24,6 +37,29 @@ html, body {
   font-size: 13px;
   color: #1d1d1f;
   cursor: default;
+}
+
+/*
+ * Subtle scrollbar for the popover — macOS WebKit supports
+ * `webkit-scrollbar` pseudo-elements. Track is transparent (the
+ * vibrancy shows through); thumb is a faint dark with rounded
+ * edges. Width 8px matches macOS system scrollbars.
+ */
+::-webkit-scrollbar {
+  width: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.18);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
 }
 
 /*
@@ -36,7 +72,14 @@ html, body {
  */
 .settings {
   width: 100%;
-  height: 100%;
+  /*
+   * M2.4c: was `height: 100%` to fit exactly the 240px window. With the
+   * two new override sections, content can exceed the window. We let
+   * the panel size to its content (min-height: 100% keeps it filling
+   * short windows), and the body-level scrollbar (set above) handles
+   * overflow.
+   */
+  min-height: 100%;
   box-sizing: border-box;
   padding: 18px 20px 16px;
   display: flex;
@@ -48,7 +91,6 @@ html, body {
    * stays clipped to the rounded shape.
    */
   border-radius: 10px;
-  overflow: hidden;
 }
 
 .settings__title {
@@ -122,4 +164,108 @@ html, body {
 .settings__btn:focus-visible {
   outline: 2px solid #2a78ff;
   outline-offset: 1px;
+}
+
+/*
+ * M2.4c: per-app override lists.
+ *
+ * .settings__section — wraps a labeled group (title + input row +
+ * chip list). Stacks vertically with 8px gap. No horizontal
+ * separator between sections — the vibrancy already provides enough
+ * visual structure.
+ *
+ * .settings__text-input — same translucent macOS-y look as the
+ * buttons, but for a text input. The accent color on focus matches
+ * the slider/button focus outline.
+ *
+ * .settings__chip — small pill showing a single bundle ID with a
+ * remove button. Background matches the buttons. Truncation with
+ * ellipsis on long bundle IDs (rare, but possible).
+ */
+
+.settings__section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings__section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.55);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.settings__text-input {
+  flex: 1;
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.6);
+  color: #1d1d1f;
+  outline: none;
+  transition: border-color 60ms ease, background-color 60ms ease;
+}
+
+.settings__text-input:focus {
+  border-color: #2a78ff;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.settings__text-input::placeholder {
+  color: rgba(0, 0, 0, 0.35);
+}
+
+.settings__btn--small {
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+.settings__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 4px;       /* always reserves a line so layout doesn't jump */
+}
+
+.settings__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.6);
+  font-size: 11px;
+  color: rgba(0, 0, 0, 0.78);
+  max-width: 100%;
+}
+
+.settings__chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+
+.settings__chip-remove {
+  appearance: none;
+  -webkit-appearance: none;
+  border: none;
+  background: transparent;
+  color: rgba(0, 0, 0, 0.4);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 4px;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: background-color 60ms ease, color 60ms ease;
+}
+
+.settings__chip-remove:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: rgba(0, 0, 0, 0.78);
 }
