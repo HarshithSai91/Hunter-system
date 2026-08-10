@@ -103,8 +103,14 @@
   /**
    * Pure function: map a /state snapshot to one of our expression names.
    *
-   * Precedence (M2.3 D4):
-   *   isDistracted > isCoding > idleSeconds > idle
+   * Precedence (M2.3 D4, extended M2.4a):
+   *   offline > isDistracted > isCoding > idleSeconds > idle
+   *
+   * "offline" wins over everything — if the python backend is unreachable,
+   * the user must be able to tell, regardless of what /state would have
+   * said about their activity. ("offline" was added in M2.4a; before
+   * that, a backend failure silently froze the pet on its last
+   * expression, which hid a real failure mode from the user.)
    *
    * "isCoding" and "isDistracted" win over idle, so "you're in VS Code but
    * idle for 90s reading docs" stays focused. "You're in Chrome but idle
@@ -112,10 +118,11 @@
    * falls through to sleeping / idle.
    *
    * @param {object} state  the /state JSON
-   * @returns {string}      one of 'angry' | 'focused' | 'sleeping' | 'idle'
+   * @returns {string}      one of 'offline' | 'angry' | 'focused' | 'sleeping' | 'idle'
    */
   function stateToExpression(state) {
     if (!state) return 'idle';
+    if (state.offline) return 'offline';
     if (state.isDistracted) return 'angry';
     if (state.isCoding) return 'focused';
     if (typeof state.idleSeconds === 'number' && state.idleSeconds > 60) return 'sleeping';
@@ -124,7 +131,8 @@
 
   /**
    * One poll cycle: ask main for /state, apply it if valid. Returns
-   * silently on any error. Logs once if the backend is unreachable.
+   * silently on any error. Logs once when the backend transitions
+   * between offline and online so the user (in devtools) can see it.
    *
    * @returns {Promise<void>}
    */
@@ -137,22 +145,36 @@
     try {
       state = await hunter.state.get();
     } catch (err) {
-      // Any failure: log once, keep current expression. Renderer never
-      // throws to the user for monitoring failures.
+      // M2.4a: main's STATE_GET now returns `{offline: true}` instead of
+      // throwing on backend failure. Reaching this catch means something
+      // more catastrophic — IPC channel itself is broken. Log once.
       if (!backendWarned) {
         const msg = err && err.message ? err.message : String(err);
-        console.warn(`[pet] monitoring unavailable, staying on last expression: ${msg}`);
+        console.warn(`[pet] state:get IPC failed: ${msg}`);
         backendWarned = true;
       }
       return;
     }
     if (!state || typeof state !== 'object') {
-      // Malformed response — same treatment as failure.
       if (!backendWarned) {
-        console.warn('[pet] monitoring returned invalid payload, staying on last expression');
+        console.warn('[pet] state:get returned invalid payload, staying on last expression');
         backendWarned = true;
       }
       return;
+    }
+    // Transition logging: log once when the backend flips between offline
+    // and online, so the user sees the recovery in devtools without the
+    // console filling up with the same line every 5s.
+    const wasOffline = current.name === 'offline';
+    const isOffline = state.offline === true;
+    if (wasOffline !== isOffline) {
+      if (isOffline) {
+        const reason = state.reason || 'unknown';
+        console.warn(`[pet] backend offline (${reason}); switching to offline expression`);
+      } else {
+        console.log('[pet] backend online; resuming monitoring');
+      }
+      backendWarned = false;
     }
     const expr = stateToExpression(state);
     setExpression(expr);

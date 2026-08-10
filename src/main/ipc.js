@@ -20,6 +20,7 @@ const {
   CODING_IDLE_THRESHOLD_SECONDS,
   DISTRACTOR_IDLE_THRESHOLD_SECONDS,
 } = require('./detector-lists.js');
+const { classifyError } = require('./offline-detector.js');
 
 /**
  * @param {object} ctx
@@ -120,33 +121,36 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
 
   // ------------------------------------------------------ v2 monitoring
   // Pull-based: the renderer calls invoke('state:get') on its 5s polling
-  // timer. We forward to the python backend and re-throw on failure so
-  // the renderer can detect "no data" and keep the current expression.
+  // timer. We forward to the python backend and on failure return a
+  // synthetic state with `offline: true` so the renderer can show a
+  // dedicated "offline" expression instead of silently freezing.
   //
-  // Why re-throw instead of returning { error: 'not-ready' }: the renderer's
-  // try/catch around hunter.state.get() is the natural place to handle
-  // failure. A typed error envelope would force the renderer to also
-  // check the response shape. One way or the other — we picked re-throw.
+  // M2.4a contract change (vs M2.3): this handler used to re-throw on
+  // any failure, leaving the renderer to keep its previous expression.
+  // That hid a real failure mode — if Flask is down, the user had no
+  // way to tell. Returning `{offline: true, reason, ...zero fields}`
+  // lets the renderer branch on a single boolean, just like it would
+  // branch on isCoding / isDistracted. The renderer's pollOnce stays
+  // linear: one state → one expression, no separate error path.
+  //
+  // We still log the original error in main so debugging is possible
+  // without re-running with renderer devtools open.
   ipcMain.handle(IPC.STATE_GET, async () => {
     let client;
     try {
       client = pythonStatus.getClient();
     } catch (err) {
-      // pythonStatus.getClient() throws PythonNotReadyError if the bridge
-      // never reached 'ready'. Common during the first ~200ms-2s after app
-      // start (Flask cold start). Renderer treats this as "no data."
-      console.warn('[main] state:get python backend not ready:', err.message);
-      throw err;
+      const reason = classifyError(err);
+      console.warn(`[main] state:get offline (${reason}):`, err.message);
+      return offlineState(reason);
     }
     let result;
     try {
       result = await client.getJson('/state');
     } catch (err) {
-      // TimeoutError, HttpError, ECONNREFUSED — python started but died, or
-      // the bridge is mid-restart. Same renderer treatment as not-ready:
-      // log once and re-throw.
-      console.warn(`[main] state:get ${err.name || 'error'}:`, err.message);
-      throw err;
+      const reason = classifyError(err);
+      console.warn(`[main] state:get offline (${reason}):`, err.message);
+      return offlineState(reason);
     }
 
     // Override frontmostApp with a live NSWorkspace query from the main
@@ -168,6 +172,30 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
     }
     return result;
   });
+}
+
+/**
+ * Build a synthetic state payload for the renderer when the python
+ * backend is unreachable. Shape mirrors the /state JSON response:
+ *   { offline: true, reason, frontmostApp: {null,null}, isCoding: false,
+ *     isDistracted: false, idleSeconds: 0, at: <now iso> }
+ *
+ * `at` is stamped fresh every call so the renderer could in the future
+ * surface "last seen online <N>s ago" without needing a separate clock.
+ *
+ * @param {string} reason  one of classifyError's return values
+ * @returns {object}
+ */
+function offlineState(reason) {
+  return {
+    offline: true,
+    reason,
+    frontmostApp: { bundleId: null, name: null },
+    isCoding: false,
+    isDistracted: false,
+    idleSeconds: 0,
+    at: new Date().toISOString(),
+  };
 }
 
 module.exports = { registerIpcHandlers };

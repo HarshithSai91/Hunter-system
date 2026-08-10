@@ -35,7 +35,12 @@ const IPC = {
   // v2 monitoring: renderer polls the python backend's /state snapshot.
   // Pull, not push — the renderer is the source of truth for cadence
   // (M2.3 D1). Main-process handler in ipc.js calls
-  // pythonStatus.getClient().getJson('/state') and re-throws on failure.
+  // pythonStatus.getClient().getJson('/state').
+  //
+  // Contract (M2.4a): the handler NEVER throws. On backend failure it
+  // returns a synthetic state with `offline: true` plus a `reason`
+  // string from offline-detector.js, so the renderer can show a
+  // dedicated "offline" expression instead of silently freezing.
   STATE_GET:        'state:get',
 };
 

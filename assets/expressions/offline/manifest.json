@@ -1,0 +1,8 @@
+{
+  "name": "offline",
+  "label": "Offline",
+  "frameDurationMs": 500,
+  "loop": true,
+  "_placeholder": true,
+  "_note": "Frame is a copy of sleeping/frame_001.png as a placeholder. Replace with a dedicated 'pet disconnected' chibi frame when assets are ready. Set _placeholder to false in a future commit."
+}
