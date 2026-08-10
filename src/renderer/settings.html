@@ -37,6 +37,20 @@
         <span id="opacity-value" class="settings__value">100%</span>
       </section>
 
+      <section class="settings__row">
+        <label class="settings__label" for="poll-interval">Poll</label>
+        <input
+          id="poll-interval"
+          class="settings__slider"
+          type="range"
+          min="1"
+          max="30"
+          step="1"
+          value="5"
+        />
+        <span id="poll-interval-value" class="settings__value">5s</span>
+      </section>
+
       <section class="settings__row settings__row--buttons">
         <button id="reset-pos" class="settings__btn" type="button">
           Reset Position

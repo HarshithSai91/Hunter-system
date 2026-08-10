@@ -84,11 +84,20 @@
 
   // ---------------------------------------------------------------- v2 monitoring
 
-  // Polling cadence for /state. 5s matches the M2.3 plan: reactive enough
-  // that the pet visibly responds within a few seconds of switching apps,
-  // lazy enough that you don't see flicker between expressions on brief
-  // app switches. Hardcoded for now; settings-override is a future task.
-  const POLL_INTERVAL_MS = 5000;
+  // Polling cadence for /state. M2.4b: was hardcoded 5000ms; now mutable
+  // so the settings popover can change it at runtime. Initialized to 5000
+  // for the brief window before we read settings — this is fine because
+  // the first real poll happens after boot, by which time we've applied
+  // the configured value via applyPollInterval().
+  let pollIntervalMs = 5000;
+
+  // Clamp helper for pollIntervalMs. Defends against malformed settings
+  // (e.g. someone hand-editing settings.json to 0 or 99999999). 1000ms
+  // floor = reactive enough; 30000ms ceiling = pet still useful.
+  function clampPollInterval(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms)) return 5000;
+    return Math.max(1000, Math.min(30000, Math.round(ms)));
+  }
 
   // One-shot flag: log "python not ready" / "lost connection" at most once
   // per session. Without this, the console fills up at 12 lines/minute
@@ -183,10 +192,14 @@
   /**
    * Start the polling interval. No-op if already running. Called after
    * boot, after a drag release, and on visibilitychange-to-visible.
+   *
+   * M2.4b: reads the current `pollIntervalMs` at every call. If the
+   * settings broadcast fires while we're paused, applyPollInterval()
+   * restarts us with the new interval — see subscribeToSettings().
    */
   function startPolling() {
     if (pollTimer) return;
-    pollTimer = setInterval(pollOnce, POLL_INTERVAL_MS);
+    pollTimer = setInterval(pollOnce, pollIntervalMs);
   }
 
   /**
@@ -571,9 +584,57 @@
 
   setExpression(DEFAULT_EXPRESSION);
 
+  // ---------------------------------------------------------------- v2 polling cadence (M2.4b)
+
+  /**
+   * Apply a new pollIntervalMs value. If polling is currently running,
+   * stop and restart so the new interval takes effect immediately
+   * (without waiting for the next interval tick). If polling is
+   * stopped (e.g. drag or document hidden), just store the value —
+   * startPolling() will pick it up on resume.
+   *
+   * @param {number} ms  raw pollIntervalMs (will be clamped)
+   */
+  function applyPollInterval(ms) {
+    const next = clampPollInterval(ms);
+    if (next === pollIntervalMs) return; // no-op if unchanged
+    pollIntervalMs = next;
+    if (pollTimer) {
+      stopPolling();
+      startPolling();
+    }
+  }
+
+  /**
+   * Subscribe to settings changes broadcast by main. Initializes the
+   * polling cadence from the current settings (so the first poll uses
+   * the user's preferred value, not the 5000ms fallback), then
+   * re-applies on every subsequent broadcast.
+   *
+   * The initial read is async (IPC round-trip), so there's a brief
+   * window during boot where pollIntervalMs is still 5000. The first
+   * poll happens ~5s after boot anyway (after the asset bundle loads),
+   * by which time the read has resolved.
+   */
+  function subscribeToSettings() {
+    if (!hunter.settings) return;
+    // Initial value pull — best-effort. If it fails, we keep 5000.
+    hunter.settings.get()
+      .then((s) => applyPollInterval(s?.monitoring?.pollIntervalMs))
+      .catch((err) => console.warn('[pet] failed to read initial settings:', err));
+    // Subscribe to broadcasts. Main fires SETTINGS_CHANGED after every
+    // successful SETTINGS_UPDATE, so dragging the cadence slider triggers
+    // a live restart.
+    if (typeof hunter.settings.onChanged === 'function') {
+      hunter.settings.onChanged((s) => applyPollInterval(s?.monitoring?.pollIntervalMs));
+    }
+  }
+
+  subscribeToSettings();
+
   // Start v2 monitoring. The renderer is the source of truth for cadence
-  // (M2.3 D1) — pulling every 5s, pausing on drag / hidden, resuming with
-  // an immediate poll on release / visibilitychange.
+  // (M2.3 D1) — pulling every 5s by default, pausing on drag / hidden,
+  // resuming with an immediate poll on release / visibilitychange.
   startPolling();
 
   // Pause polling while the pet window is hidden or occluded. Resuming

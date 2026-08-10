@@ -42,6 +42,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const IPC = {
   SETTINGS_GET:           'settings:get',
   SETTINGS_UPDATE:        'settings:update',
+  SETTINGS_CHANGED:       'settings:changed',
   WINDOW_MOVE:            'window:move',
   WINDOW_MOVE_BY:         'window:move-by',
   WINDOW_HIDE:            'window:hide',
@@ -74,6 +75,23 @@ contextBridge.exposeInMainWorld('hunter', {
      * @param {object} patch
      */
     update: (patch) => ipcRenderer.invoke(IPC.SETTINGS_UPDATE, patch),
+
+    /**
+     * Subscribe to settings changes broadcast by main. The handler
+     * receives the full new settings object every time any renderer
+     * (typically the settings popover) commits a SETTINGS_UPDATE.
+     *
+     * Used by the pet renderer (M2.4b) to live-update its polling
+     * cadence when the user drags the cadence slider. Also used by any
+     * future settings-driven UI (M2.4c per-app override lists).
+     *
+     * Returns an unsubscribe function.
+     */
+    onChanged: (cb) => {
+      const listener = (_event, newSettings) => cb(newSettings);
+      ipcRenderer.on(IPC.SETTINGS_CHANGED, listener);
+      return () => ipcRenderer.removeListener(IPC.SETTINGS_CHANGED, listener);
+    },
   },
 
   // --- v2 monitoring ------------------------------------------------------

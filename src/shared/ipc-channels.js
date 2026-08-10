@@ -13,6 +13,12 @@ const IPC = {
   SETTINGS_GET:    'settings:get',    // renderer asks for current settings
   SETTINGS_UPDATE: 'settings:update', // renderer pushes a partial update
 
+  // Broadcast (main -> all renderers) fired after a successful SETTINGS_UPDATE.
+  // Payload is the full new settings object. The pet renderer uses this to
+  // live-update its polling cadence without a restart (M2.4b). Other future
+  // settings-driven UI (per-app override lists in M2.4c) will subscribe too.
+  SETTINGS_CHANGED: 'settings:changed',
+
   // Window control
   WINDOW_MOVE:      'window:move',       // renderer absolute move (x, y)
   WINDOW_MOVE_BY:   'window:move-by',    // renderer relative drag (dx, dy)

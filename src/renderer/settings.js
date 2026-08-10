@@ -30,10 +30,12 @@
   // Cache DOM elements once. settings.html only has a handful.
   const $opacity = document.getElementById('opacity');
   const $opacityValue = document.getElementById('opacity-value');
+  const $pollInterval = document.getElementById('poll-interval');
+  const $pollIntervalValue = document.getElementById('poll-interval-value');
   const $resetPos = document.getElementById('reset-pos');
   const $close = document.getElementById('close-btn');
 
-  if (!$opacity || !$opacityValue || !$resetPos || !$close) {
+  if (!$opacity || !$opacityValue || !$pollInterval || !$pollIntervalValue || !$resetPos || !$close) {
     console.error('[settings] required DOM elements not found');
     return;
   }
@@ -55,6 +57,12 @@
     const opacityPct = Math.round((settings.window.opacity ?? 1.0) * 100);
     $opacity.value = String(opacityPct);
     $opacityValue.textContent = `${opacityPct}%`;
+    // pollIntervalMs is stored in ms (1000-30000). The slider works in
+    // seconds (1-30) for friendlier numbers. Round on read in case the
+    // stored value isn't a clean second (e.g. legacy 5000 from defaults).
+    const pollSec = Math.max(1, Math.min(30, Math.round((settings.monitoring?.pollIntervalMs ?? 5000) / 1000)));
+    $pollInterval.value = String(pollSec);
+    $pollIntervalValue.textContent = `${pollSec}s`;
   } catch (err) {
     console.error('[settings] failed to read initial settings:', err);
     // Continue with the default 100% rather than blocking the UI.
@@ -80,6 +88,24 @@
     hunter.settings.update({ window: { opacity: pct / 100 } })
       .catch((err) => console.error('[settings] update failed:', err))
       .finally(() => { userIsDragging = false; });
+  });
+
+  // ---------------------------------------------------------------- poll-interval slider
+
+  /**
+   * Same 'input' pattern as opacity: live updates as the user drags.
+   * main broadcasts SETTINGS_CHANGED after every successful update, so
+   * the pet renderer can react without us explicitly notifying it.
+   *
+   * Slider value is in seconds (1-30, range attribute); we send ms to
+   * match the schema and stay consistent with any future code that reads
+   * pollIntervalMs directly (no unit conversion noise).
+   */
+  $pollInterval.addEventListener('input', () => {
+    const seconds = Number($pollInterval.value);
+    $pollIntervalValue.textContent = `${seconds}s`;
+    hunter.settings.update({ monitoring: { pollIntervalMs: seconds * 1000 } })
+      .catch((err) => console.error('[settings] poll-interval update failed:', err));
   });
 
   // ---------------------------------------------------------------- buttons

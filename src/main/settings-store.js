@@ -34,6 +34,13 @@ const DEFAULT_SETTINGS = {
     y: null,
     opacity: 1.0,      // 0.0 to 1.0
   },
+  // v2 monitoring knobs (added in M2.4). pollIntervalMs is consumed by the
+  // renderer in pet.js; main never reads it directly. Range 1000-30000ms.
+  // Thresholds are listed here too even though main has its own copy in
+  // detector-lists.js — both must agree, see detector-lists.js header.
+  monitoring: {
+    pollIntervalMs: 5000,
+  },
   // Future: xp, level, rank, quests, etc. live here in v3.
 };
 

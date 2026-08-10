@@ -9,7 +9,7 @@
  * ask for?" and easier to add a new handler — open one file, add one block.
  */
 
-const { ipcMain, app } = require('electron');
+const { ipcMain, app, BrowserWindow } = require('electron');
 const path = require('path');
 const IPC = require('../shared/ipc-channels.js');
 const { loadAllExpressions } = require('./asset-loader.js');
@@ -69,6 +69,15 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
       // mid-drag (that would be a feedback loop). resetPosition is
       // explicit via its own channel.
     }
+
+    // Broadcast (M2.4b): every successful update notifies every other
+    // renderer of the new full settings. The pet renderer subscribes to
+    // live-update its polling cadence; future renderers (M2.4c override
+    // lists) will subscribe too. We broadcast the full settings object
+    // — payload is tiny (~100 bytes) and removes the need for each
+    // subscriber to track deltas.
+    broadcastSettingsChanged(next);
+
     return next;
   });
 
@@ -196,6 +205,27 @@ function offlineState(reason) {
     idleSeconds: 0,
     at: new Date().toISOString(),
   };
+}
+
+/**
+ * Broadcast a settings change to every BrowserWindow's renderer. Used
+ * after a successful SETTINGS_UPDATE so listeners (currently the pet
+ * renderer for polling cadence; future subscribers for M2.4c override
+ * lists) can re-read their config without polling.
+ *
+ * We iterate `BrowserWindow.getAllWindows()` rather than tracking
+ * listeners in a set: it's simpler, the loop is O(number of windows)
+ * which is 2 (pet + settings popover), and the cost of `webContents.send`
+ * on a closed window is effectively nil (Electron no-ops).
+ *
+ * @param {object} settings  the full new settings object
+ */
+function broadcastSettingsChanged(settings) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win && !win.isDestroyed() && win.webContents) {
+      win.webContents.send(IPC.SETTINGS_CHANGED, settings);
+    }
+  }
 }
 
 module.exports = { registerIpcHandlers };
