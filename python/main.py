@@ -30,12 +30,16 @@ from __future__ import annotations
 
 import logging
 import os
+import signal
 import socket
 import sys
+from typing import Optional
 
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 
+import db
 from monitor import get_state
+from sessions import SessionTracker, StateLike
 
 
 def _pick_free_port() -> int:
@@ -50,11 +54,17 @@ def _pick_free_port() -> int:
         return s.getsockname()[1]
 
 
-def create_app() -> Flask:
-    """App factory. v2 only needs /health; later milestones add routes here
-    or in blueprints (e.g. monitor_bp, quests_bp).
+def create_app(*, db_conn=None, tracker: Optional[SessionTracker] = None) -> Flask:
+    """App factory. v2 needs /health + /state; M3.1 adds /sessions.
+
+    db_conn and tracker are injected so /state can persist sessions
+    without coupling main.py to db.py's init. When both are None (e.g.
+    in a future test that doesn't want to touch the DB), the routes
+    still work but session persistence is disabled.
     """
     app = Flask(__name__)
+    app.config["db_conn"] = db_conn
+    app.config["tracker"] = tracker
 
     # /health is the smoke-test endpoint. It must be cheap — Electron's
     # http-client may probe it on startup to confirm the bridge is up.
@@ -67,7 +77,47 @@ def create_app() -> Flask:
     # serves each request in its own thread (threaded=True below).
     @app.get("/state")
     def state():
-        return jsonify(get_state())
+        result = get_state()
+        # Persist any state change to the DB. SessionTracker.record()
+        # is a no-op when the kind hasn't changed, so this is cheap.
+        tracker = app.config.get("tracker")
+        conn = app.config.get("db_conn")
+        if tracker is not None and conn is not None:
+            tracker.record(StateLike(
+                isCoding=result["isCoding"],
+                isDistracted=result["isDistracted"],
+                idleSeconds=result["idleSeconds"],
+            ))
+        return jsonify(result)
+
+    # /sessions is the M3.1 verification endpoint. Eyeball-only — lets
+    # the user (and the tests) confirm sessions are being persisted
+    # without booting Electron. Optional `since` query param (ISO 8601)
+    # filters rows; useful for "what happened today" debugging.
+    #
+    # We DON'T expose this through Electron's IPC (no PROGRESS_GET or
+    # SESSIONS_GET channel in ipc-channels.js). Renderer has no use for
+    # raw session rows in v3 — M3.2's /progress will give it aggregates.
+    @app.get("/sessions")
+    def sessions():
+        if app.config.get("db_conn") is None:
+            return jsonify({"error": "no database configured"}), 503
+        since = request.args.get("since")
+        if since:
+            rows = app.config["db_conn"].execute(
+                "SELECT id, kind, started_at, ended_at, duration_seconds "
+                "FROM sessions WHERE started_at >= ? ORDER BY started_at ASC",
+                (since,),
+            ).fetchall()
+        else:
+            rows = app.config["db_conn"].execute(
+                "SELECT id, kind, started_at, ended_at, duration_seconds "
+                "FROM sessions ORDER BY started_at ASC"
+            ).fetchall()
+        return jsonify({
+            "count": len(rows),
+            "sessions": [dict(r) for r in rows],
+        })
 
     return app
 
@@ -83,6 +133,40 @@ def main() -> int:
     )
     log = logging.getLogger("hunter")
 
+    # M3.1: open the database BEFORE binding the port. If we crash on
+    # DB open (corrupt file, permission error), we want the failure to
+    # surface during startup, not on the first /state request.
+    user_data_dir = os.environ.get(
+        "HUNTER_USER_DATA_DIR",
+        # Fall back to ~/.hunter-system for standalone / test runs that
+        # don't go through Electron. Electron's main.js sets the env var
+        # so the same DB file is used regardless of who spawned us.
+        os.path.join(os.path.expanduser("~"), ".hunter-system"),
+    )
+    os.makedirs(user_data_dir, exist_ok=True)
+    conn = db.init_db(user_data_dir)
+    tracker = SessionTracker(conn)
+
+    # Flush any open session on SIGTERM / SIGINT. Without this, a
+    # Ctrl-C during a coding block leaves the row NULL-ended.
+    #
+    # Flask's dev server catches SIGINT itself but does NOT give us a
+    # hook before it dies. Installing our own handler that calls
+    # flush() then re-raises restores correct semantics.
+    def _shutdown(signum, frame):  # noqa: ARG001 — signal handler signature
+        log.info("received signal %d, flushing tracker", signum)
+        try:
+            tracker.flush()
+        except Exception as err:  # noqa: BLE001 — best-effort on shutdown
+            log.warning("flush on signal failed: %s", err)
+        # Re-raise so Flask's own SIGINT handler still runs (default
+        # action is to exit). Use os._exit to bypass atexit handlers
+        # that might block; the Flask server's own teardown will run.
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+
     port = _pick_free_port()
     # First line on stdout MUST be the port. The bridge waits for this
     # exact line before it considers the handshake complete.
@@ -92,19 +176,25 @@ def main() -> int:
 
     log.info("hunter python backend starting on 127.0.0.1:%d", port)
 
-    app = create_app()
+    app = create_app(db_conn=conn, tracker=tracker)
     # use_reloader=False: the reloader spawns a child process and would
     # print a second HUNTER_PORT line, confusing the bridge.
     # threaded=True: we don't need async, but Flask's default dev server
     # is single-threaded which would serialize our future /state + /xp
     # + /quests/* calls. Threading is the cheap fix.
-    app.run(
-        host="127.0.0.1",
-        port=port,
-        debug=False,
-        use_reloader=False,
-        threaded=True,
-    )
+    try:
+        app.run(
+            host="127.0.0.1",
+            port=port,
+            debug=False,
+            use_reloader=False,
+            threaded=True,
+        )
+    finally:
+        # Belt-and-suspenders: if app.run() returns normally (it
+        # usually doesn't; SIGTERM kills it), flush any open session.
+        tracker.flush()
+        log.info("hunter backend exiting cleanly")
     return 0
 
 

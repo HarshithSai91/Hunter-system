@@ -130,6 +130,13 @@ app.whenReady().then(() => {
   //    on the idle expression). If the bridge fails to start (e.g. a
   //    missing dep), we log and continue; v2's polling will fail at
   //    request time and show the degraded state in the renderer.
+  //
+  //    M3.1: pass HUNTER_USER_DATA_DIR so the python child opens the
+  //    SQLite DB in the same userData dir as settings.json (which is
+  //    where the user expects persistent app data to live). Without
+  //    this, the python child would fall back to ~/.hunter-system —
+  //    fine for standalone runs, but separate from the Electron app's
+  //    data when both exist on the same machine.
   pythonBridge = new PythonBridge({
     pythonPath: resolvePythonPath(),
     mainPath: path.join(app.getAppPath(), 'python', 'main.py'),
@@ -142,7 +149,7 @@ app.whenReady().then(() => {
         // Initialize the python-status singleton now that the bridge
         // has the port. The HttpClient is constructed lazily here so
         // the pet window doesn't pay any cost for the python backend
-        // beyond the bridge spawn. M2.2/M2.3 will call getClient() on
+        // beyond the bridge spawn. M2.2/M3.x will call getClient() on
         // the singleton to talk to the backend.
         pythonStatus.init({
           port: event.detail.port,
@@ -160,6 +167,18 @@ app.whenReady().then(() => {
   // delay the pet showing. The renderer can poll /health once the bridge
   // fires 'ready'. If start() rejects, the next IPC call will surface
   // the error.
+  //
+  // M3.1: the spawn() inside PythonBridge.start() inherits process.env;
+  // we want to inject HUNTER_USER_DATA_DIR specifically so python
+  // opens its DB in our userData dir. python-bridge.js doesn't know
+  // about M3.1's DB path. The cleanest fix: monkey-patch the env
+  // before start() runs by spawning with custom env… but PythonBridge
+  // doesn't expose that. Workaround: pass via process.env here and
+  // have python-bridge.js include it in `env = { ...process.env }`.
+  // For M3.1 we set it on the parent process so the inherited value
+  // is correct; future milestones can move this into a proper
+  // PythonBridge option if more env vars appear.
+  process.env.HUNTER_USER_DATA_DIR = app.getPath('userData');
   pythonBridge.start().catch((err) => {
     console.warn('[main] python bridge failed to start:', err.message);
   });
