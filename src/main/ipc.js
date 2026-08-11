@@ -189,6 +189,37 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
     }
     return result;
   });
+
+  // ------------------------------------------------------ v3 progress
+  // Pull-based: the renderer calls invoke('progress:get') on whatever
+  // cadence the HUD needs (likely piggybacked on /state, decided in
+  // M3.5). Same offline-fallback contract as STATE_GET (M3.2): never
+  // throws. On backend failure the handler returns a synthetic payload
+  // with `offline: true` plus zero-valued fields, mirroring the /state
+  // degraded shape so the renderer can branch on `offline` uniformly.
+  //
+  // python exposes the actual response in xp.build_progress() which
+  // returns { xp, rank, rankIndex, xpInRank, xpForRank, xpToNext,
+  // totalFocusedMinutes, ranks, at }. We pass it through as-is. No
+  // main-process enrichment (yet — M3.3 will add rank-up detection
+  // here, in main, since presentation logic lives in main).
+  ipcMain.handle(IPC.PROGRESS_GET, async () => {
+    let client;
+    try {
+      client = pythonStatus.getClient();
+    } catch (err) {
+      const reason = classifyError(err);
+      console.warn(`[main] progress:get offline (${reason}):`, err.message);
+      return offlineProgress(reason);
+    }
+    try {
+      return await client.getJson('/progress');
+    } catch (err) {
+      const reason = classifyError(err);
+      console.warn(`[main] progress:get offline (${reason}):`, err.message);
+      return offlineProgress(reason);
+    }
+  });
 }
 
 /**
@@ -211,6 +242,43 @@ function offlineState(reason) {
     isCoding: false,
     isDistracted: false,
     idleSeconds: 0,
+    at: new Date().toISOString(),
+  };
+}
+
+/**
+ * Build a synthetic progress payload for the renderer when the python
+ * backend is unreachable. Shape mirrors xp.offline_progress() on the
+ * python side:
+ *   { offline: true, reason, xp: 0, rank: 'E', rankIndex: 0,
+ *     xpInRank: 0, xpForRank: 0, xpToNext: 0, totalFocusedMinutes: 0,
+ *     ranks: <empty array>, at: <now iso> }
+ *
+ * Why duplicate the python shape here instead of importing it: ipc.js
+ * runs in Electron's main process (Node) and we don't want to require
+ * Python modules from JS. Keeping a mirror shape lets the renderer
+ * branch on `offline` the same way it does for /state, without
+ * needing the python-side module to be reachable.
+ *
+ * NOTE: `ranks` is an empty array here — the renderer will keep
+ * whatever rank table it last received, which is fine because rank
+ * thresholds don't change at runtime (only across milestones).
+ *
+ * @param {string} reason  one of classifyError's return values
+ * @returns {object}
+ */
+function offlineProgress(reason) {
+  return {
+    offline: true,
+    reason,
+    xp: 0,
+    rank: 'E',
+    rankIndex: 0,
+    xpInRank: 0,
+    xpForRank: 0,
+    xpToNext: 0,
+    totalFocusedMinutes: 0,
+    ranks: [],
     at: new Date().toISOString(),
   };
 }

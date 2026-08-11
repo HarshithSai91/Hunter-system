@@ -53,6 +53,7 @@ const IPC = {
   EXPRESSION_SET:         'expression:set',
   EXPRESSIONS_GET:        'expressions:get',
   STATE_GET:              'state:get',
+  PROGRESS_GET:           'progress:get',  // M3.2 — XP / rank / totalFocusedMinutes
 };
 
 contextBridge.exposeInMainWorld('hunter', {
@@ -104,6 +105,21 @@ contextBridge.exposeInMainWorld('hunter', {
      * as "no data this tick" and keep the current expression.
      */
     get: () => ipcRenderer.invoke(IPC.STATE_GET),
+  },
+
+  // --- v3 progress (M3.2) -------------------------------------------------
+  progress: {
+    /**
+     * Pull the XP / rank / totalFocusedMinutes snapshot from the python
+     * backend. Resolves to { xp, rank, rankIndex, xpInRank, xpForRank,
+     * xpToNext, totalFocusedMinutes, ranks, at } on success. On backend
+     * failure, returns a synthetic payload with { offline: true, ...
+     * zero fields } — never rejects.
+     *
+     * Cadence is renderer-controlled (TBD in M3.5). Mirror of state.get()
+     * for the gamification layer.
+     */
+    get: () => ipcRenderer.invoke(IPC.PROGRESS_GET),
   },
 
   // --- window control ----------------------------------------------------

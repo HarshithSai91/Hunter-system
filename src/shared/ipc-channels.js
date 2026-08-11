@@ -48,6 +48,16 @@ const IPC = {
   // string from offline-detector.js, so the renderer can show a
   // dedicated "offline" expression instead of silently freezing.
   STATE_GET:        'state:get',
+
+  // v3 progress: renderer polls the python backend's /progress snapshot
+  // (XP, rank, totalFocusedMinutes, rank table). Same pull contract as
+  // STATE_GET — main is the proxy, python is the source of truth.
+  //
+  // Contract (M3.2): same never-throws behavior as STATE_GET. On
+  // backend failure the handler returns { offline: true, reason, ...
+  // zero fields }, mirroring STATE_GET's degraded shape so the
+  // renderer can branch on `offline` uniformly.
+  PROGRESS_GET:     'progress:get',
 };
 
 module.exports = IPC;

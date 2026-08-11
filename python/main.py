@@ -40,6 +40,7 @@ from flask import Flask, jsonify, request
 import db
 from monitor import get_state
 from sessions import SessionTracker, StateLike
+import xp
 
 
 def _pick_free_port() -> int:
@@ -118,6 +119,21 @@ def create_app(*, db_conn=None, tracker: Optional[SessionTracker] = None) -> Fla
             "count": len(rows),
             "sessions": [dict(r) for r in rows],
         })
+
+    # /progress returns the XP / rank / minutes snapshot. M3.2. The
+    # renderer polls this on a slower cadence (TBD in M3.5 — likely
+    # piggybacked onto the /state poll). One endpoint for all aggregates
+    # so we don't fragment the IPC surface.
+    #
+    # Returns the full ProgressSnapshot JSON shape. The renderer can
+    # derive its UI state (rank badge, XP bar, "focused for X min")
+    # entirely from this one response.
+    @app.get("/progress")
+    def progress():
+        conn = app.config.get("db_conn")
+        if conn is None:
+            return jsonify({"error": "no database configured"}), 503
+        return jsonify(xp.build_progress(conn).to_json())
 
     return app
 
