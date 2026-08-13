@@ -7,7 +7,7 @@ productivity, and (eventually) talks to you about it.
 
 ## Status
 
-**Version 1 (in progress)** — transparent, draggable companion with
+**Version 1 ** — transparent, draggable companion with
 right-click menu and a settings window. v2+ adds monitoring, v3 adds
 gamification, v6 adds the local LLM (Ollama).
 
