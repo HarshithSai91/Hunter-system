@@ -1,0 +1,148 @@
+/*
+ * pet.css
+ *
+ * The pet window is transparent at the BrowserWindow level. On top of that,
+ * the <body> and <html> must also be transparent. Otherwise Chromium gives
+ * us a white default background and you can't see the desktop through the
+ * window.
+ *
+ * The .pet root fills the whole window and centers the visible content.
+ * It's the drag handle: the drag handler in pet.js listens for
+ * mousedown anywhere in the window.
+ *
+ * The .pet__frame <img> is the sprite. It's sized to fill the window but
+ * preserve aspect ratio (the chibi PNGs are roughly square).
+ */
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+body:active {
+  cursor: grabbing;
+}
+
+.pet {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pet__frame {
+  /*
+   * Explicit width/height (not just max-*) so the flex parent in .pet has
+   * a real box to allocate. With only max-* constraints, an <img> reports
+   * 0x0 intrinsic size to flex layout and the sprite collapses to invisible.
+   * This is a known Chromium quirk in transparent frameless Electron windows.
+   */
+  width: 100%;
+  height: 100%;
+  /*
+   * 'contain' keeps the entire sprite visible without cropping. Sprites
+   * are 320x320 source; window is 220x220, so the sprite scales down a bit.
+   * 'auto' would also work but contain guarantees no overflow.
+   */
+  object-fit: contain;
+  /*
+   * Subtle drop shadow so the pet pops on light backgrounds. Drop in v4
+   * if we want a fully flat look.
+   */
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.25));
+  /* Prevent the image from being a drag target itself. */
+  -webkit-user-drag: none;
+  pointer-events: none;
+}
+
+/*
+ * Right-click context menu.
+ *
+ * The window is 220x220. The menu is wider than the window (180px), so
+ * we can't anchor it inside the .pet div — we put it at the document
+ * root, position it via inline top/left that pet.js sets on each open.
+ *
+ * macOS-y look: rounded corners, light translucent background, subtle
+ * shadow. The `--macos-blur` backdrop only renders if Electron's
+ * window is transparent (it is). On non-macOS we still get a solid
+ * background from the fallback color.
+ *
+ * The `hidden` attribute is what hides it; we toggle that in JS.
+ * We use position: absolute (not fixed) because the window has no
+ * scroll context and absolute is the simplest "where I put it" mode.
+ */
+.ctx-menu {
+  position: absolute;
+  z-index: 1000;
+  min-width: 180px;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  /*
+   * Translucent background. -apple-system/--macos-blur is the macOS
+   * vibrancy; rgba fallback for non-macOS. We try blur first; if the
+   * browser doesn't support it, the rgba wins.
+   */
+  background: rgba(245, 245, 245, 0.92);
+  -webkit-backdrop-filter: var(--macos-blur, blur(20px));
+  backdrop-filter: var(--macos-blur, blur(20px));
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+               "Helvetica Neue", sans-serif;
+  font-size: 13px;
+  color: #1d1d1f;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+.ctx-menu[hidden] {
+  display: none;
+}
+
+.ctx-menu__item {
+  padding: 5px 14px;
+  cursor: pointer;
+  /*
+   * Highlight on hover. macOS menu items highlight the whole row in
+   * blue with white text — we do the same. transition makes the
+   * highlight feel snappy without being instant.
+   */
+  transition: background-color 60ms ease;
+}
+
+.ctx-menu__item:hover {
+  background: #2a78ff;
+  color: #fff;
+}
+
+/*
+ * Destructive item (Quit) styled slightly differently — same red as
+ * macOS destructive actions but still highlighted the same way on
+ * hover. We keep it in the same list to avoid extra sub-menus.
+ */
+.ctx-menu__item--danger {
+  color: #d70015;
+}
+
+.ctx-menu__item--danger:hover {
+  background: #d70015;
+  color: #fff;
+}
+
+.ctx-menu__sep {
+  height: 1px;
+  margin: 4px 8px;
+  background: rgba(0, 0, 0, 0.12);
+  pointer-events: none;
+}

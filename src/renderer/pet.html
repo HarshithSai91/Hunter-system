@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      CSP: a Content Security Policy prevents the renderer from loading remote
+      scripts, eval(), etc. We allow our own assets, and we allow 'img-src
+      data:' because the preload script ships frames as base64 data URIs
+      (the sandboxed renderer cannot fetch() file:// URLs).
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';"
+    />
+    <title>Hunter</title>
+    <link rel="stylesheet" href="pet.css" />
+  </head>
+  <body>
+    <!--
+      The .pet root is the visible area. The window is transparent, so the
+      background is your desktop. The single <img> inside is what the
+      expression controller swaps frame-by-frame to animate the pet.
+    -->
+    <div id="pet" class="pet" role="img" aria-label="Hunter companion">
+      <img id="pet-frame" class="pet__frame" alt="" draggable="false" />
+    </div>
+
+    <!--
+      Right-click context menu. Hidden by default; pet.js positions and
+      shows it on `contextmenu`. Each <li> carries a data-action that
+      pet.js maps to a window.hunter.window.* call. We use a <ul> for
+      semantic correctness (it's a list of choices).
+    -->
+    <ul id="ctx-menu" class="ctx-menu" role="menu" hidden>
+      <li class="ctx-menu__item" role="menuitem" data-action="hide">Hide</li>
+      <li class="ctx-menu__item" role="menuitem" data-action="settings">Settings…</li>
+      <li class="ctx-menu__item" role="menuitem" data-action="resetPos">Reset Position</li>
+      <li class="ctx-menu__sep" role="separator"></li>
+      <li class="ctx-menu__item ctx-menu__item--danger" role="menuitem" data-action="quit">Quit</li>
+    </ul>
+
+    <script src="pet.js"></script>
+  </body>
+</html>
