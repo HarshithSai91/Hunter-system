@@ -1,0 +1,7 @@
+{
+  "name": "walking",
+  "label": "Walking",
+  "frameDurationMs": 150,
+  "loop": true,
+  "frames": ["frame_001.png", "frame_002.png", "frame_003.png", "frame_004.png"]
+}

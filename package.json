@@ -1,0 +1,13 @@
+{
+  "name": "hunter-system",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Solo-Leveling-inspired AI productivity desktop companion for macOS.",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^32.3.3"
+  }
+}
