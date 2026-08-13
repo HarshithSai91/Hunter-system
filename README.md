@@ -66,7 +66,3 @@ User settings live in Electron's per-user data directory:
 - Windows: `%APPDATA%/hunter-system/settings.json`
 
 Delete that file to reset to defaults.
-
-## Roadmap
-
-See `/Users/cherukuriharshithsai/.claude/plans/stateless-jumping-hearth.md` for the full v1–v8 plan.
