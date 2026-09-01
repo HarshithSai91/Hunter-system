@@ -50,19 +50,38 @@ XP_PER_FOCUSED_MINUTE = 10
 # exclude open sessions (ended_at IS NULL) because we don't yet know
 # their final duration. The current open session's contribution will
 # appear in XP on its close + next /progress poll.
+#
+# M3.4: XP is now `coding_xp + quest_bonus`. The quest bonus is the
+# sum of reward_xp for every quest row with completed=1. We compute
+# it in a separate query rather than a JOIN because (a) the quest
+# table is small and a JOIN would scan it twice, and (b) keeping the
+# two sources separate makes the SQL self-documenting — a future
+# reader can see "coding minutes" and "quest rewards" as two
+# distinct lines on the XP scoreboard. The cost is one extra
+# round-trip per /progress call (~1ms on warm cache).
 def compute_xp(conn: sqlite3.Connection) -> int:
-    """Return lifetime XP across all closed coding sessions.
+    """Return lifetime XP = coding XP + completed quest rewards.
 
-    Each minute of coding contributes XP_PER_FOCUSED_MINUTE. Seconds
-    are summed then divided by 60 to keep the math integer.
+    Each minute of closed coding contributes XP_PER_FOCUSED_MINUTE.
+    Each completed quest contributes its reward_xp. Incomplete quests
+    contribute 0. Seconds are summed then divided by 60 to keep the
+    math integer.
     """
-    row = conn.execute(
+    coding_row = conn.execute(
         "SELECT COALESCE(SUM(duration_seconds), 0) AS total_seconds "
         "FROM sessions "
         "WHERE kind = 'coding' AND duration_seconds IS NOT NULL"
     ).fetchone()
-    total_seconds = int(row["total_seconds"] or 0)
-    return (total_seconds // 60) * XP_PER_FOCUSED_MINUTE
+    coding_xp = (int(coding_row["total_seconds"] or 0) // 60) * XP_PER_FOCUSED_MINUTE
+
+    bonus_row = conn.execute(
+        "SELECT COALESCE(SUM(reward_xp), 0) AS total_xp "
+        "FROM daily_quests "
+        "WHERE completed = 1"
+    ).fetchone()
+    quest_bonus = int(bonus_row["total_xp"] or 0)
+
+    return coding_xp + quest_bonus
 
 
 def compute_total_focused_minutes(conn: sqlite3.Connection) -> int:

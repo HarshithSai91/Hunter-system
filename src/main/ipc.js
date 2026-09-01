@@ -22,6 +22,7 @@ const {
 } = require('./detector-lists.js');
 const { classifyError } = require('./offline-detector.js');
 const { RankTracker } = require('./rank-tracker.js');
+const { QuestTracker } = require('./quest-tracker.js');
 
 // M3.3: rank-up detection cadence lives in main, not the renderer.
 // Chromium throttles (or pauses) setInterval timers in windows that
@@ -220,6 +221,15 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
   // The tracker is process-local + ephemeral — a restart of Electron
   // re-seeds at the current rank, no false rank-up on launch.
   const rankTracker = new RankTracker();
+  // M3.4: quest-completion detection lives here, mirroring the
+  // RankTracker pattern. The tracker diffs the set of completed
+  // quest IDs against the last observation; any new IDs are
+  // broadcast as EXPRESSION_SET('quest-complete') so the renderer
+  // plays the 3s transient. Multi-quest completions in one poll
+  // (e.g. user crosses 1h and 2h in the same focus block) fire
+  // one transient per quest; the renderer's playTransient()
+  // serializes them so the user sees one celebration at a time.
+  const questTracker = new QuestTracker();
   ipcMain.handle(IPC.PROGRESS_GET, async () => {
     let client;
     try {
@@ -294,6 +304,50 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
       progressPollId = null;
     }
   });
+
+  // ------------------------------------------------------ v3 daily quests (M3.4)
+  // Pull-based: the renderer calls invoke('quests:get') on the same 5s
+  // cadence as /state (piggybacked inside pet.js:pollOnce). Same
+  // offline-fallback contract as STATE_GET / PROGRESS_GET: never throws.
+  // On backend failure the handler returns the synthetic payload
+  // quests.offline_quests_snapshot() composes in python — mirrored in
+  // offlineQuests() below.
+  //
+  // M3.4: completion detection lives here, in main. We diff the
+  // returned completed-ID set against the tracker's last observation;
+  // any newly-completed quests are broadcast as
+  // EXPRESSION_SET('quest-complete') so the renderer plays the 3s
+  // transient. broadcastExpression is fire-and-forget — the renderer
+  // still gets the snapshot back instantly, the EXPRESSION_SET message
+  // arrives a few ms later.
+  ipcMain.handle(IPC.QUESTS_GET, async () => {
+    let client;
+    try {
+      client = pythonStatus.getClient();
+    } catch (err) {
+      const reason = classifyError(err);
+      console.warn(`[main] quests:get offline (${reason}):`, err.message);
+      return offlineQuests(reason);
+    }
+    let result;
+    try {
+      result = await client.getJson('/quests');
+    } catch (err) {
+      const reason = classifyError(err);
+      console.warn(`[main] quests:get offline (${reason}):`, err.message);
+      return offlineQuests(reason);
+    }
+    // Detect newly-completed quests. The tracker seeds silently on
+    // first observation, so a brand-new install never sees a phantom
+    // celebration. Each returned transition is one quest that
+    // completed since the last poll.
+    const transitions = questTracker.observe(result);
+    for (const t of transitions) {
+      console.log(`[main] quest complete: #${t.id} "${t.title}" (+${t.rewardXp} XP)`);
+      broadcastExpression('quest-complete');
+    }
+    return result;
+  });
 }
 
 /**
@@ -317,6 +371,38 @@ function offlineState(reason) {
     isDistracted: false,
     idleSeconds: 0,
     at: new Date().toISOString(),
+  };
+}
+
+/**
+ * Build a synthetic quests payload for the renderer when the python
+ * backend is unreachable. Shape mirrors quests.offline_quests_snapshot()
+ * on the python side:
+ *   { offline: true, reason, date: <today>, todayMinutes: 0,
+ *     quests: [], at: <now iso> }
+ *
+ * We compute `date` from JS (the python child would do it, but main
+ * runs the same machine in the same timezone — using JS keeps the
+ * value consistent with the renderer and avoids needing a fallback
+ * `date` from python). `at` is stamped fresh every call.
+ *
+ * @param {string} reason  one of classifyError's return values
+ * @returns {object}
+ */
+function offlineQuests(reason) {
+  const now = new Date();
+  // YYYY-MM-DD in the user's local timezone. Matches python's
+  // date.today().isoformat() — both rely on the system timezone.
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return {
+    offline: true,
+    reason,
+    date: `${yyyy}-${mm}-${dd}`,
+    todayMinutes: 0,
+    quests: [],
+    at: now.toISOString(),
   };
 }
 

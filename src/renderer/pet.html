@@ -34,10 +34,27 @@
     <ul id="ctx-menu" class="ctx-menu" role="menu" hidden>
       <li class="ctx-menu__item" role="menuitem" data-action="hide">Hide</li>
       <li class="ctx-menu__item" role="menuitem" data-action="settings">Settings…</li>
+      <li class="ctx-menu__item" role="menuitem" data-action="toggleHud">Show Quests</li>
       <li class="ctx-menu__item" role="menuitem" data-action="resetPos">Reset Position</li>
       <li class="ctx-menu__sep" role="separator"></li>
       <li class="ctx-menu__item ctx-menu__item--danger" role="menuitem" data-action="quit">Quit</li>
     </ul>
+
+    <!--
+      Daily-quests HUD (M3.4). Hidden by default; the user opens it
+      from the right-click menu's "Show Quests" item. The contents
+      are rendered by pet.js on every /quests poll — pet.js always
+      updates the inner DOM even when the panel is hidden, so opening
+      it shows fresh data without a flash of stale content.
+    -->
+    <div id="quest-hud" class="quest-hud" role="region" aria-label="Daily quests" hidden>
+      <div class="quest-hud__header">
+        <span class="quest-hud__title">Daily Quests</span>
+        <span id="quest-hud-today" class="quest-hud__today"></span>
+      </div>
+      <ul id="quest-hud-list" class="quest-hud__list"></ul>
+      <div id="quest-hud-empty" class="quest-hud__empty" hidden>Backend offline</div>
+    </div>
 
     <script src="pet.js"></script>
   </body>

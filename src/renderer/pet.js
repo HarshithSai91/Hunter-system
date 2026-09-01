@@ -139,9 +139,18 @@
   }
 
   /**
-   * One poll cycle: ask main for /state, apply it if valid. Returns
-   * silently on any error. Logs once when the backend transitions
-   * between offline and online so the user (in devtools) can see it.
+   * One poll cycle: ask main for /state, apply it if valid, then
+   * piggyback a /quests fetch for the HUD. Returns silently on any
+   * error. Logs once when the backend transitions between offline
+   * and online so the user (in devtools) can see it.
+   *
+   * M3.4: the /quests call is added at the end of the same async
+   * function. We don't spin a separate setInterval — a single 5s
+   * tick per cycle is simpler to reason about and matches the
+   * renderer's existing pattern of "one poll, one Promise.all-like
+   * chain." The /quests call is best-effort: if it fails, we just
+   * don't update the HUD; the existing expression handling is
+   * unaffected.
    *
    * @returns {Promise<void>}
    */
@@ -195,8 +204,48 @@
     // and 1s later /state returns "isCoding: true", the rank-up
     // animation should keep playing for the remaining 2s. The state
     // update will be applied when the transient reverts.
-    if (transientTimer) return;
+    if (transientTimer) {
+      // Even on a transient-blocked tick, still update the HUD with
+      // fresh quest progress — the HUD is a separate visual layer
+      // and should not be held hostage by the transient.
+      pollQuestsOnce();
+      return;
+    }
     setExpression(expr);
+    // M3.4: piggyback /quests on the same 5s cadence. This call is
+    // best-effort: on failure (IPC layer down, etc.) we just don't
+    // update the HUD. We don't await it inline so a slow /quests
+    // doesn't delay the next expression update — the awaited
+    // /state is the hot path.
+    pollQuestsOnce();
+  }
+
+  /**
+   * One /quests poll + HUD render. Detached from pollOnce so the
+   * comment above can call it from two places (the transient
+   * branch and the normal branch) without duplication.
+   *
+   * Failures are silent: the bridge's `quests.get()` is
+   * never-rejecting (offline path returns synthetic), so the only
+   * way this rejects is a catastrophic IPC failure, which is
+   * already logged by the dev hook in M3.5. We swallow the error
+   * here to keep pollOnce's contract ("returns silently on any
+   * error") intact.
+   */
+  async function pollQuestsOnce() {
+    if (!hunter.quests || typeof hunter.quests.get !== 'function') {
+      return; // Bridge not built yet — first few ms of boot.
+    }
+    let snapshot;
+    try {
+      snapshot = await hunter.quests.get();
+    } catch (_err) {
+      // Catastrophic IPC failure. Don't spam the console — the
+      // next successful poll will recover. The HUD shows whatever
+      // it last rendered.
+      return;
+    }
+    renderQuests(snapshot);
   }
 
   /**
@@ -331,6 +380,120 @@
       transientTimer = null;
     }
     pendingTransient = null;
+  }
+
+  // ---------------------------------------------------------------- M3.4 daily-quests HUD
+
+  // The HUD is an absolutely-positioned panel in the bottom of the
+  // pet window. Hidden by default; the user opens it from the
+  // right-click menu's "Show Quests" item. We keep the data fresh
+  // regardless of visibility — every /quests poll re-renders the
+  // rows, so opening the HUD never shows stale content.
+  //
+  // Why a boolean instead of reading the `hidden` attribute: the
+  // attribute is the source of truth for CSS, but reading it on
+  // every render is a DOM call. The boolean is one property read
+  // and matches the existing "cache the only DOM element we touch"
+  // pattern in this file.
+  let hudOpen = false;
+
+  // Cached references to the HUD's DOM nodes. We grab them once at
+  // boot and reuse — same pattern as the frame element above.
+  const questHudEl = document.getElementById('quest-hud');
+  const questHudListEl = document.getElementById('quest-hud-list');
+  const questHudTodayEl = document.getElementById('quest-hud-today');
+  const questHudEmptyEl = document.getElementById('quest-hud-empty');
+
+  if (!questHudEl || !questHudListEl || !questHudTodayEl || !questHudEmptyEl) {
+    // Non-fatal: log so the user can see in devtools that one of
+    // the HUD nodes is missing. The right-click menu item will
+    // still appear but the toggle will be a no-op. We don't bail
+    // (return;) because the rest of the pet functionality is
+    // independent of the HUD.
+    console.warn('[pet] one or more #quest-hud* elements missing; HUD will be inert');
+  }
+
+  /**
+   * Toggle the daily-quests HUD. Pure DOM: flips the `hidden`
+   * attribute and the `hudOpen` boolean. Main process is not
+   * involved — the HUD is a renderer-only overlay.
+   *
+   * Called from the right-click menu's "Show Quests" item. We do
+   * NOT auto-close on outside-click; the user closes via the menu
+   * again. (Outside-click would conflict with the pet's drag
+   * affordance — the user might be trying to drag, not close.)
+   */
+  function toggleHud() {
+    if (!questHudEl) return;
+    hudOpen = !hudOpen;
+    questHudEl.hidden = !hudOpen;
+  }
+
+  /**
+   * Render the /quests snapshot into the HUD's <ul>. Safe to call
+   * when the HUD is hidden — we always update the DOM so opening
+   * the panel later shows fresh data without a flash.
+   *
+   * Two modes:
+   *   - offline: clear the list, show the "Backend offline" placeholder.
+   *   - online: clear the list, render one <li> per quest. Completed
+   *     quests get the `quest-hud__row--done` modifier (strikethrough
+   *     + ✓); incomplete quests show "X / Y min" progress.
+   *
+   * We rebuild the whole list every poll rather than diffing. The
+   * list is 4 rows; the cost of innerHTML replacement is sub-ms and
+   * the code is dramatically simpler than a per-row diff.
+   *
+   * @param {object} snapshot  the /quests JSON response
+   */
+  function renderQuests(snapshot) {
+    if (!questHudEl) return;
+
+    if (!snapshot || snapshot.offline === true) {
+      // Backend offline. Empty the list and show the placeholder.
+      questHudListEl.innerHTML = '';
+      questHudTodayEl.textContent = '';
+      questHudEmptyEl.hidden = false;
+      return;
+    }
+
+    questHudEmptyEl.hidden = true;
+    questHudTodayEl.textContent = `${snapshot.todayMinutes}m today`;
+
+    // Build the rows. We escape the title with a tiny helper
+    // rather than using innerHTML with template literals directly;
+    // a quest title with a `<` in it (unlikely from our starter
+    // set, but possible from a future user-editable source) would
+    // otherwise inject HTML.
+    const rows = [];
+    for (const q of snapshot.quests) {
+      const check = q.completed ? '✓' : '·'; // ✓ vs ·
+      const progress = q.completed
+        ? 'done'
+        : `${Math.min(snapshot.todayMinutes, q.targetMinutes)}/${q.targetMinutes}m`;
+      rows.push(
+        '<li class="quest-hud__row' + (q.completed ? ' quest-hud__row--done' : '') + '">' +
+          '<span class="quest-hud__check">' + check + '</span>' +
+          '<span class="quest-hud__name">' + escapeHtml(q.title) + '</span>' +
+          '<span class="quest-hud__progress">' + progress + '</span>' +
+          '<span class="quest-hud__reward">+' + q.rewardXp + ' XP</span>' +
+        '</li>'
+      );
+    }
+    questHudListEl.innerHTML = rows.join('');
+  }
+
+  /**
+   * Tiny HTML escape. Used by renderQuests so quest titles are
+   * safe to inject via innerHTML. Only escapes the three
+   * characters that matter for HTML context; we don't need a
+   * full library.
+   */
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
   }
 
   /**
@@ -500,10 +663,18 @@
    * Map a data-action string to the corresponding window.hunter.window
    * method. Kept as a small table so adding an item in pet.html is a
    * one-line change here.
+   *
+   * M3.4: `toggleHud` is the only action that doesn't go through
+   * `window.hunter.window.*` — it's a renderer-local toggle for the
+   * daily-quests panel. We call a local function instead of
+   * dispatching through the preload bridge because the panel state
+   * is purely visual; main doesn't need to know whether the user
+   * has the panel open.
    */
   const MENU_ACTIONS = {
     hide:      () => hunter.window.hide(),
     settings:  () => hunter.window.openSettings(),
+    toggleHud: () => toggleHud(),
     resetPos:  () => hunter.window.resetPos(),
     quit:      () => hunter.window.quit(),
   };
@@ -617,12 +788,19 @@
   // setExpression, which cancels any in-flight transient so the
   // manual call is authoritative.
   //
+  // M3.4: 'quest-complete' is the second transient. It uses the same
+  // 3s duration and the same playTransient() machinery — the only
+  // reason it's special-cased is so a manual setExpression('focused')
+  // during a celebration still wins (per the cancelTransient() branch
+  // below). If M3.4+ adds more transients, the check would become a
+  // Set; for two cases an `||` is the readable form.
+  //
   // The unsubscribe is intentionally not stored — the pet lives as long
   // as the window, so we never need to remove the listener.
   if (hunter.window && typeof hunter.window.onExpressionRequest === 'function') {
     hunter.window.onExpressionRequest((expression) => {
-      if (expression === 'rank-up') {
-        playTransient('rank-up', RANK_UP_DURATION_MS);
+      if (expression === 'rank-up' || expression === 'quest-complete') {
+        playTransient(expression, RANK_UP_DURATION_MS);
       } else {
         // Manual expression set — cancel any in-flight transient and
         // respect the manual choice. Otherwise a dev-hook call to

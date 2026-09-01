@@ -54,6 +54,7 @@ const IPC = {
   EXPRESSIONS_GET:        'expressions:get',
   STATE_GET:              'state:get',
   PROGRESS_GET:           'progress:get',  // M3.2 — XP / rank / totalFocusedMinutes
+  QUESTS_GET:             'quests:get',    // M3.4 — daily quests snapshot
 };
 
 contextBridge.exposeInMainWorld('hunter', {
@@ -120,6 +121,25 @@ contextBridge.exposeInMainWorld('hunter', {
      * for the gamification layer.
      */
     get: () => ipcRenderer.invoke(IPC.PROGRESS_GET),
+  },
+
+  // --- v3 daily quests (M3.4) ---------------------------------------------
+  quests: {
+    /**
+     * Pull today's daily-quests snapshot from the python backend.
+     * Resolves to { date, todayMinutes, quests: [{id, title,
+     * targetMinutes, rewardXp, completed, completedAt}, ...], at }
+     * on success. On backend failure, returns a synthetic payload with
+     * { offline: true, ..., todayMinutes: 0, quests: [] } — never
+     * rejects.
+     *
+     * Polled on the same 5s cadence as state.get() (piggybacked
+     * inside the renderer's pollOnce). The main-process QuestTracker
+     * observes each response and broadcasts EXPRESSION_SET
+     * 'quest-complete' for any newly-completed quest, which the
+     * renderer plays as a 3s transient.
+     */
+    get: () => ipcRenderer.invoke(IPC.QUESTS_GET),
   },
 
   // --- window control ----------------------------------------------------

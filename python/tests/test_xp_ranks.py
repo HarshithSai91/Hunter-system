@@ -1,5 +1,5 @@
 """
-test_xp_ranks.py — manual smoke test for xp.py + ranks.py (M3.2).
+test_xp_ranks.py — manual smoke test for xp.py + ranks.py (M3.2 + M3.4).
 
 Run from the repo root with:
 
@@ -19,6 +19,8 @@ What it asserts:
   6. xp_to_next_rank() / xp_in_current_rank() math at the boundaries.
   7. build_progress() composes the full /progress response correctly.
   8. all_ranks() returns all six tiers in order.
+  9. M3.4: a completed quest row adds its reward_xp to compute_xp().
+ 10. M3.4: an incomplete quest row contributes 0 to compute_xp().
 """
 
 from __future__ import annotations
@@ -201,7 +203,68 @@ def main() -> int:
         assert_eq(off["reason"], "python-not-ready", "offline reason preserved")
         assert_eq(len(off["ranks"]), 6, "offline still includes full rank table")
 
-        print("[OK] xp + ranks passed all M3.2 checks")
+        # ---- M3.4: quest reward XP ----
+        #
+        # The schema migration created the daily_quests table; we
+        # insert rows directly to keep this test independent of
+        # quests.py's ensure_today_quests (which depends on
+        # date.today() and the local timezone). The point is to
+        # pin the contract: completed=1 adds reward_xp, completed=0
+        # adds nothing.
+
+        # 8. Completed quest adds its reward_xp to compute_xp.
+        # Baseline XP from the coding sessions above is 1100.
+        conn.execute(
+            "INSERT INTO daily_quests (date, title, target_minutes, "
+            "reward_xp, completed, completed_at) VALUES (?, ?, ?, ?, 1, ?)",
+            ("2026-09-01", "Test reward 50", 1, 50, "2026-09-01T00:00:00+00:00"),
+        )
+        assert_eq(
+            xp.compute_xp(conn), 1150,
+            "M3.4: 1100 coding XP + 50 quest reward = 1150",
+        )
+
+        # 9. Add an incomplete quest — it must contribute 0.
+        conn.execute(
+            "INSERT INTO daily_quests (date, title, target_minutes, "
+            "reward_xp, completed, completed_at) VALUES (?, ?, ?, ?, 0, NULL)",
+            ("2026-09-01", "Test incomplete 9999", 9999, 9999),
+        )
+        assert_eq(
+            xp.compute_xp(conn), 1150,
+            "M3.4: incomplete quest contributes 0",
+        )
+
+        # 10. Two more completed quests: add 100 + 250 = 1350 total.
+        conn.execute(
+            "INSERT INTO daily_quests (date, title, target_minutes, "
+            "reward_xp, completed, completed_at) VALUES (?, ?, ?, ?, 1, ?)",
+            ("2026-09-01", "Test reward 100", 1, 100, "2026-09-01T00:00:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO daily_quests (date, title, target_minutes, "
+            "reward_xp, completed, completed_at) VALUES (?, ?, ?, ?, 1, ?)",
+            ("2026-09-01", "Test reward 250", 1, 250, "2026-09-01T00:00:00+00:00"),
+        )
+        assert_eq(
+            xp.compute_xp(conn), 1500,
+            "M3.4: 1100 + 50 + 100 + 250 = 1500",
+        )
+
+        # 11. Quests from a different date still count (the SUM
+        # filters by completed=1, not by date). This is intentional
+        # — lifetime XP is lifetime, not "today only."
+        conn.execute(
+            "INSERT INTO daily_quests (date, title, target_minutes, "
+            "reward_xp, completed, completed_at) VALUES (?, ?, ?, ?, 1, ?)",
+            ("2026-08-15", "Older completed quest", 1, 75, "2026-08-15T00:00:00+00:00"),
+        )
+        assert_eq(
+            xp.compute_xp(conn), 1575,
+            "M3.4: completed quests from any date count",
+        )
+
+        print("[OK] xp + ranks passed all M3.2 + M3.4 checks")
     finally:
         conn.close()
         shutil.rmtree(tmp_dir, ignore_errors=True)

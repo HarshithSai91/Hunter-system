@@ -41,6 +41,7 @@ import db
 from monitor import get_state
 from sessions import SessionTracker, StateLike
 import xp
+import quests
 
 
 def _pick_free_port() -> int:
@@ -134,6 +135,31 @@ def create_app(*, db_conn=None, tracker: Optional[SessionTracker] = None) -> Fla
         if conn is None:
             return jsonify({"error": "no database configured"}), 503
         return jsonify(xp.build_progress(conn).to_json())
+
+    # /quests returns today's daily-quests snapshot. M3.4. The
+    # renderer polls this on the same 5s cadence as /state
+    # (piggybacked in pet.js:148). Three things happen on every
+    # request, in order:
+    #   1. ensure_today_quests — insert the 4 starter rows for today
+    #      if missing (idempotent; UNIQUE index + INSERT OR IGNORE).
+    #   2. recompute_completions — flip completed=1 for any quest
+    #      whose target_minutes threshold is now met (idempotent;
+    #      WHERE completed=0).
+    #   3. build_quests_snapshot — return the JSON.
+    #
+    # The IPC handler in src/main/ipc.js observes the response and
+    # diffs the completed-ID set against its own previous snapshot;
+    # any newly-completed quest fires EXPRESSION_SET('quest-complete')
+    # for the 3s transient in pet.js. So a quest completing in this
+    # request is what causes the celebration in the next request.
+    @app.get("/quests")
+    def quests_route():
+        conn = app.config.get("db_conn")
+        if conn is None:
+            return jsonify({"error": "no database configured"}), 503
+        quests.ensure_today_quests(conn)
+        quests.recompute_completions(conn)
+        return jsonify(quests.build_quests_snapshot(conn))
 
     return app
 

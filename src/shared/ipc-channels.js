@@ -58,6 +58,20 @@ const IPC = {
   // zero fields }, mirroring STATE_GET's degraded shape so the
   // renderer can branch on `offline` uniformly.
   PROGRESS_GET:     'progress:get',
+
+  // v3 daily quests: renderer polls the python backend's /quests
+  // snapshot (today's date, today's focused minutes, quest rows with
+  // completion status). Same pull contract as STATE_GET / PROGRESS_GET.
+  //
+  // Polled on the same 5s cadence as /state (piggybacked inside
+  // pet.js:pollOnce). M3.4 — the response also feeds the main-process
+  // QuestTracker, which diffs the completed-ID set and broadcasts
+  // EXPRESSION_SET('quest-complete') for any newly-completed quest.
+  //
+  // Contract (M3.4): same never-throws behavior. On backend failure
+  // the handler returns { offline: true, reason, ..., todayMinutes: 0,
+  // quests: [] }.
+  QUESTS_GET:       'quests:get',
 };
 
 module.exports = IPC;

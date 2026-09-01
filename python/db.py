@@ -51,7 +51,6 @@ log = logging.getLogger("hunter.db")
 #   set. We don't normalize further; one table holds everything.
 #
 # Future tables (M3.2+, NOT created here):
-#   - daily_quests (M3.4)
 #   - user_stats (M3.2, MAYBE — depending on XP aggregation choice)
 #   - achievements (v4+)
 #
@@ -60,7 +59,7 @@ log = logging.getLogger("hunter.db")
 # CREATE TABLE for an existing version — that defeats the point of
 # versioning.
 
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 _SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -74,7 +73,38 @@ CREATE INDEX IF NOT EXISTS idx_sessions_started_at ON sessions(started_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_kind ON sessions(kind);
 """
 
-_MIGRATIONS: list[str] = []  # populated as the schema grows
+# M3.4 migration: v1 -> v2. Adds the daily_quests table that powers
+# the time-based quest system. The (date, title) UNIQUE index makes
+# ensure_today_quests() re-entrant via INSERT OR IGNORE — the same
+# quest can never be inserted twice for the same day, even if
+# multiple /quests requests race in different Flask threads.
+#
+# `date` is stored as 'YYYY-MM-DD' in the user's LOCAL timezone (not
+# UTC). Today's date is computed in python via date.today() so it
+# matches whatever the macOS system clock + timezone think "today" is.
+# `completed_at` is stored as ISO 8601 UTC to match sessions.started_at
+# — that's an arbitrary choice but it keeps the timestamp format
+# uniform across all tables.
+_MIGRATION_V1_TO_V2 = """
+CREATE TABLE daily_quests (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    date            TEXT NOT NULL,             -- 'YYYY-MM-DD' (user's local date)
+    title           TEXT NOT NULL,
+    target_minutes  INTEGER NOT NULL,
+    reward_xp       INTEGER NOT NULL,
+    completed       INTEGER NOT NULL DEFAULT 0,-- 0 = open, 1 = done
+    completed_at    TEXT                       -- ISO 8601 UTC, NULL while open
+);
+CREATE INDEX        IF NOT EXISTS idx_daily_quests_date       ON daily_quests(date);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_quests_date_title ON daily_quests(date, title);
+"""
+
+# Migration strings are positional: _MIGRATIONS[i] migrates from
+# schema version (i+1) to (i+2). So _MIGRATIONS[0] is the v1->v2
+# migration above, _MIGRATIONS[1] would be v2->v3, etc.
+_MIGRATIONS: list[str] = [
+    _MIGRATION_V1_TO_V2,
+]
 
 
 # ---------------------------------------------------------------------------
@@ -144,17 +174,32 @@ def _apply_schema(conn: sqlite3.Connection) -> None:
     current = conn.execute("PRAGMA user_version").fetchone()[0]
 
     if current == 0:
-        log.info("first run — creating v1 schema")
+        log.info("first run — creating v%d schema", CURRENT_SCHEMA_VERSION)
+        # On a fresh install we create the v1 schema and then run the
+        # full migration list, so the result is identical to "installed
+        # v1, then upgraded to v{N}" — which is the invariant we want.
+        # (Otherwise a fresh install would skip migrations entirely and
+        # the v1 vs v{N} installs would diverge.)
         conn.executescript(_SCHEMA_V1)
+        # _MIGRATIONS[i] is the v(i+1) -> v(i+2) migration, so for
+        # a fresh install we want every entry in _MIGRATIONS.
+        for offset in range(len(_MIGRATIONS)):
+            stmt = _MIGRATIONS[offset]
+            if stmt:
+                log.info("applying migration v%d -> v%d", offset + 1, offset + 2)
+                conn.executescript(stmt)
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
         return
 
     if current < CURRENT_SCHEMA_VERSION:
         log.info("migrating schema v%d -> v%d", current, CURRENT_SCHEMA_VERSION)
-        for offset in range(current, CURRENT_SCHEMA_VERSION):
+        # _MIGRATIONS[i] migrates from v(i+1) to v(i+2). We want
+        # every entry from index (current-1) onward, since the DB is
+        # currently at v{current} and we need v(current+1)..v(N).
+        for offset in range(current - 1, len(_MIGRATIONS)):
             stmt = _MIGRATIONS[offset]
             if stmt:
-                log.info("applying migration v%d -> v%d", offset, offset + 1)
+                log.info("applying migration v%d -> v%d", offset + 1, offset + 2)
                 conn.executescript(stmt)
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
         return
