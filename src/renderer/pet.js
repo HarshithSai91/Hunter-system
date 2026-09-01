@@ -185,7 +185,17 @@
       }
       backendWarned = false;
     }
+    // M3.3: cache the last known state so a transient (rank-up) can
+    // revert to the right expression when its 3s timer ends. Without
+    // this, the revert would have to re-poll /state, which is wasteful
+    // and racy. The cache is a single object reference — cheap.
+    lastKnownState = state;
     const expr = stateToExpression(state);
+    // Don't clobber an in-flight transient. If the user just ranked up
+    // and 1s later /state returns "isCoding: true", the rank-up
+    // animation should keep playing for the remaining 2s. The state
+    // update will be applied when the transient reverts.
+    if (transientTimer) return;
     setExpression(expr);
   }
 
@@ -244,6 +254,83 @@
     showFrame(0);
     restartTimer();
     return true;
+  }
+
+  // ---------------------------------------------------------------- M3.3 transient (rank-up animation)
+
+  // M3.3: 'rank-up' is a transient expression, not a state. It plays
+  // for 3s, then we revert to whatever the monitoring layer would
+  // currently show. Why a transient, not a state? The rank-up is a
+  // "you leveled up" moment — a celebration, not a long-running mode.
+  // The M2.3 setExpression() takes a name and starts an animation;
+  // there's no concept of "play this for N seconds, then go back." This
+  // block adds ONE such mechanism (D9 in the M3.3 plan), and only for
+  // 'rank-up'. If M3.4 (daily quests) introduces 'quest-complete' and
+  // v7 introduces 'alarm', extract a playTransient() helper then.
+  const RANK_UP_DURATION_MS = 3000;
+
+  // Timer handle for the active transient. null = no transient playing.
+  let transientTimer = null;
+  // If a new transient fires while one is already playing, we defer it
+  // to the end of the current one. Edge case: two rank-ups within 3s.
+  // (Could happen if /progress returns wildly different XP from a
+  // clock glitch, but a real user wouldn't see it.) Cheap to handle.
+  let pendingTransient = null;
+  // Cached last /state snapshot, so we know what expression to revert
+  // to when the transient ends. Populated by pollOnce() on every
+  // successful poll.
+  let lastKnownState = null;
+
+  /**
+   * Play an expression for a fixed duration, then revert to whatever
+   * monitoring says. If a transient is already playing, defer the new
+   * one (last one wins — D9 in the M3.3 plan).
+   *
+   * Manual setExpression() cancels any in-flight transient. We don't
+   * expect the dev hook to fire mid-transient often, but if it does
+   * the manual call should be authoritative.
+   *
+   * @param {string} name         expression name (e.g. 'rank-up')
+   * @param {number} durationMs   how long to play before reverting
+   */
+  function playTransient(name, durationMs) {
+    if (transientTimer) {
+      // Defer — the in-flight transient will pick this up on its
+      // setTimeout callback. Last one wins.
+      pendingTransient = name;
+      return;
+    }
+    setExpression(name);
+    transientTimer = setTimeout(() => {
+      transientTimer = null;
+      if (pendingTransient) {
+        const next = pendingTransient;
+        pendingTransient = null;
+        playTransient(next, durationMs);
+        return;
+      }
+      // Revert to monitoring-derived expression. If we never received
+      // a /state snapshot (very early transient), fall back to the
+      // default. This is a real edge case — transient fires before
+      // the first poll — and the default is the right safety net.
+      if (lastKnownState) {
+        setExpression(stateToExpression(lastKnownState));
+      } else {
+        setExpression(DEFAULT_EXPRESSION);
+      }
+    }, durationMs);
+  }
+
+  /**
+   * Cancel any in-flight transient. Used when something else (manual
+   * setExpression, drag starting) takes over the pet's expression.
+   */
+  function cancelTransient() {
+    if (transientTimer) {
+      clearTimeout(transientTimer);
+      transientTimer = null;
+    }
+    pendingTransient = null;
   }
 
   /**
@@ -525,11 +612,25 @@
   // (e.g.) preview the focused expression, and V2's monitoring will
   // fire it when distractions are detected.
   //
+  // M3.3: 'rank-up' is special — it should play for 3s and revert,
+  // not stick. Other names (and the legacy dev hook) still do a plain
+  // setExpression, which cancels any in-flight transient so the
+  // manual call is authoritative.
+  //
   // The unsubscribe is intentionally not stored — the pet lives as long
   // as the window, so we never need to remove the listener.
   if (hunter.window && typeof hunter.window.onExpressionRequest === 'function') {
     hunter.window.onExpressionRequest((expression) => {
-      setExpression(expression);
+      if (expression === 'rank-up') {
+        playTransient('rank-up', RANK_UP_DURATION_MS);
+      } else {
+        // Manual expression set — cancel any in-flight transient and
+        // respect the manual choice. Otherwise a dev-hook call to
+        // setExpression('focused') would be ignored for up to 3s if it
+        // raced a rank-up.
+        cancelTransient();
+        setExpression(expression);
+      }
     });
   }
 
@@ -549,6 +650,8 @@
     pollOnce: () => pollOnce(),
     /** Run the /state -> expression mapping without polling. */
     mapState: (state) => stateToExpression(state),
+    /** M3.3: trigger a rank-up transient locally, without actually earning XP. */
+    testRankUp: () => playTransient('rank-up', RANK_UP_DURATION_MS),
   });
 
   // ---------------------------------------------------------------- boot
@@ -636,6 +739,49 @@
   // (M2.3 D1) — pulling every 5s by default, pausing on drag / hidden,
   // resuming with an immediate poll on release / visibilitychange.
   startPolling();
+
+  // ---------------------------------------------------------------- v3 progress polling (M3.3)
+
+  // M3.3 D10: 30s cadence for /progress. Rank-ups are rare (one per
+  // ~3-50 days at 4h/day focused) so 5s polling is overkill. Single-
+  // purpose timer is easier to reason about and tear down than
+  // piggybacking on the /state poll.
+  //
+  // The renderer's pollProgress() doesn't do anything with the result
+  // yet — M3.5 (HUD) will render it. The poll itself is the trigger
+  // for the main-process rank tracker, which observes each /progress
+  // response and broadcasts EXPRESSION_SET('rank-up') on transition.
+  // Without this poll, the tracker never gets called and the user
+  // never sees the celebration.
+  const PROGRESS_POLL_INTERVAL_MS = 30_000;
+  let progressPollTimer = null;
+
+  /**
+   * One /progress poll. Currently we don't act on the response — M3.3
+   * only needs the poll to fire so the main-process RankTracker sees
+   * each snapshot. M3.5 will read the response to render the HUD.
+   *
+   * Failures are silent: the bridge's `progress.get()` is
+   * never-rejecting (offline path returns synthetic), so we just log
+   * the unexpected case.
+   */
+  async function pollProgress() {
+    // Kept as a no-op shim so the dev hook below still works, but
+    // the actual rank-up detection loop lives in main (see
+    // src/main/ipc.js — the pet window is `showInactive()` which
+    // throttles renderer setInterval). The HUD (M3.5) will read
+    // progress via `hunter.progress.get()` on its own cadence.
+    void hunter;
+  }
+
+  function startProgressPolling() { /* no-op; see pollProgress */ }
+  function stopProgressPolling() { /* no-op; see pollProgress */ }
+
+  // (legacy) progressPollTimer / PROGRESS_POLL_INTERVAL_MS were
+  // removed when the polling moved to main. Reference to the symbols
+  // is preserved via the empty shims above so we don't break any
+  // future rollback diff. The dev hook below still calls
+  // playTransient directly, which doesn't need these.
 
   // Pause polling while the pet window is hidden or occluded. Resuming
   // fires an immediate poll so the pet reflects current state on show.

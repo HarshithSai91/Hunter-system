@@ -21,6 +21,19 @@ const {
   DISTRACTOR_IDLE_THRESHOLD_SECONDS,
 } = require('./detector-lists.js');
 const { classifyError } = require('./offline-detector.js');
+const { RankTracker } = require('./rank-tracker.js');
+
+// M3.3: rank-up detection cadence lives in main, not the renderer.
+// Chromium throttles (or pauses) setInterval timers in windows that
+// aren't focused — and our pet window is `showInactive()` by design
+// (M2.3 fix). The renderer's 30s setInterval would fire 0 or 1 times
+// before the user focuses the pet. So main owns the poll loop. Main
+// is a regular Node process and is never throttled.
+//
+// 30s is rare enough that one timer per Electron app is cheap. The
+// tracker ignores offline payloads, so a python outage doesn't fire
+// false transitions.
+const PROGRESS_POLL_INTERVAL_MS = 30_000;
 
 /**
  * @param {object} ctx
@@ -191,18 +204,22 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
   });
 
   // ------------------------------------------------------ v3 progress
-  // Pull-based: the renderer calls invoke('progress:get') on whatever
-  // cadence the HUD needs (likely piggybacked on /state, decided in
-  // M3.5). Same offline-fallback contract as STATE_GET (M3.2): never
-  // throws. On backend failure the handler returns a synthetic payload
-  // with `offline: true` plus zero-valued fields, mirroring the /state
+  // Pull-based: the renderer calls invoke('progress:get') whenever it
+  // needs a fresh snapshot (M3.5 HUD will drive the cadence). Same
+  // offline-fallback contract as STATE_GET (M3.2): never throws. On
+  // backend failure the handler returns a synthetic payload with
+  // `offline: true` plus zero-valued fields, mirroring the /state
   // degraded shape so the renderer can branch on `offline` uniformly.
   //
   // python exposes the actual response in xp.build_progress() which
   // returns { xp, rank, rankIndex, xpInRank, xpForRank, xpToNext,
-  // totalFocusedMinutes, ranks, at }. We pass it through as-is. No
-  // main-process enrichment (yet — M3.3 will add rank-up detection
-  // here, in main, since presentation logic lives in main).
+  // totalFocusedMinutes, ranks, at }. We pass it through as-is.
+  //
+  // M3.3: rank-up detection lives here, in main, NOT in python (D8).
+  // Python is pure math; transition detection is presentation logic.
+  // The tracker is process-local + ephemeral — a restart of Electron
+  // re-seeds at the current rank, no false rank-up on launch.
+  const rankTracker = new RankTracker();
   ipcMain.handle(IPC.PROGRESS_GET, async () => {
     let client;
     try {
@@ -212,12 +229,69 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
       console.warn(`[main] progress:get offline (${reason}):`, err.message);
       return offlineProgress(reason);
     }
+    let result;
     try {
-      return await client.getJson('/progress');
+      result = await client.getJson('/progress');
     } catch (err) {
       const reason = classifyError(err);
       console.warn(`[main] progress:get offline (${reason}):`, err.message);
       return offlineProgress(reason);
+    }
+    // Detect rank-up. The tracker ignores offline payloads and seeds
+    // silently on first observation, so a brand-new install never
+    // sees a phantom rank-up animation. broadcastExpression is
+    // fire-and-forget — the renderer still gets the snapshot back
+    // instantly, the EXPRESSION_SET message arrives a few ms later.
+    const transition = rankTracker.observe(result);
+    if (transition) {
+      console.log(`[main] rank up: ${transition.from} -> ${transition.to}`);
+      broadcastExpression('rank-up');
+    }
+    return result;
+  });
+
+  // M3.3: main owns the progress polling loop (NOT the renderer).
+  // Reason: the pet window is `showInactive()` (M2.3 fix), which
+  // means Chromium throttles setInterval in it. Renderer-driven
+  // 30s polls would fire 0–1 times before the user focuses the
+  // pet. Main is a regular Node process and is never throttled.
+  //
+  // M3.5 will move this loop into a more general "session tick"
+  // (or the dashboard scheduler) once the HUD adds per-frame
+  // needs. For M3.3, one timer is enough.
+  let progressPollId = null;
+  async function pollProgressOnce() {
+    let client;
+    try {
+      client = pythonStatus.getClient();
+    } catch (_err) {
+      return; // python not ready — tracker filters out the synthetic anyway
+    }
+    let result;
+    try {
+      result = await client.getJson('/progress');
+    } catch (_err) {
+      return; // same — offline
+    }
+    const transition = rankTracker.observe(result);
+    if (transition) {
+      console.log(`[main] rank up: ${transition.from} -> ${transition.to}`);
+      broadcastExpression('rank-up');
+    }
+  }
+  // Seed the tracker once at boot (with a tiny delay so python is
+  // likely up), then start the 30s interval.
+  setTimeout(() => {
+    pollProgressOnce();
+    progressPollId = setInterval(pollProgressOnce, PROGRESS_POLL_INTERVAL_MS);
+  }, 3_000);
+
+  // Cleanup hook for app quit. Not strictly required (Electron tears
+  // down on exit) but cheap insurance against dev-time confusion.
+  app.on('will-quit', () => {
+    if (progressPollId) {
+      clearInterval(progressPollId);
+      progressPollId = null;
     }
   });
 }
@@ -300,6 +374,25 @@ function broadcastSettingsChanged(settings) {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win && !win.isDestroyed() && win.webContents) {
       win.webContents.send(IPC.SETTINGS_CHANGED, settings);
+    }
+  }
+}
+
+/**
+ * Broadcast an EXPRESSION_SET to every BrowserWindow's renderer. Used
+ * by M3.3 when the rank tracker detects a transition — the pet window
+ * shows the 'rank-up' expression for 3s, then reverts to whatever
+ * monitoring says. Other windows (settings) ignore the message.
+ *
+ * Same pattern as broadcastSettingsChanged: iterate all windows, skip
+ * destroyed ones. Synchronous, fire-and-forget.
+ *
+ * @param {string} name  expression name, e.g. 'rank-up'
+ */
+function broadcastExpression(name) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win && !win.isDestroyed() && win.webContents) {
+      win.webContents.send(IPC.EXPRESSION_SET, name);
     }
   }
 }

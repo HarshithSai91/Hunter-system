@@ -1,0 +1,8 @@
+{
+  "name": "rank-up",
+  "label": "Rank up!",
+  "frameDurationMs": 250,
+  "loop": false,
+  "_placeholder": true,
+  "_note": "Frame is a copy of happy/frame_001.png as a placeholder. The transient mechanism in pet.js plays this for 3s and reverts; loop:false is critical — the renderer's setTimeout controls duration, not the frame loop. Replace with a real multi-frame chibi-demon celebration (sparkle, jump, etc.) in a follow-up commit. Set _placeholder to false when the real asset lands."
+}

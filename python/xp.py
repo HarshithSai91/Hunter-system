@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from ranks import (
+    RANKS,
     rank_for_xp,
     rank_index,
     rank_name,
@@ -148,3 +149,57 @@ def offline_progress(reason: str) -> dict:
         "ranks": all_ranks(),
         "at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+def detect_rank_change(
+    old_index: Optional[int],
+    new_index: int,
+    xp: int,
+) -> Optional[dict]:
+    """Return a rank-up event dict when `new_index` is strictly greater than
+    `old_index`. Otherwise return None.
+
+    `old_index` is None on the very first observation (we haven't seen
+    the user before), in which case we treat the call as a "seed" and
+    return None — the renderer must not celebrate a fresh app launch
+    even if the user is already at rank C.
+
+    Downgrades (`new_index < old_index`, e.g. after restoring the DB
+    from an older backup) are also silent — no rank-down event. We
+    still update the caller via the return value being None.
+
+    Multi-rank jumps (e.g. old=1, new=3) collapse into ONE event showing
+    the new rank. This matches Solo-Leveling's "you leveled up" UX — a
+    single dramatic moment, not a cascade.
+
+    `xp` is included in the event so the renderer can render "Rank D
+    reached — 500 XP!" without a second IPC round-trip.
+
+    Pure function — no I/O. The Electron main process calls an
+    equivalent in src/main/ipc.js and ranks-mirror.js; this function
+    pins the BEHAVIOR for both sides. test_rankup.py asserts the
+    contract.
+
+    @param old_index  previous rankIndex (0..5) or None if never observed
+    @param new_index  current rankIndex from /progress (0..5)
+    @param xp         current XP (informational, included in event payload)
+    @returns          event dict {from, to, xp} or None
+    """
+    if old_index is None:
+        # First observation — seed, do not celebrate.
+        return None
+    if not isinstance(new_index, int) or new_index <= old_index:
+        # Same rank or downgrade — no event.
+        return None
+    # Resolve names. RANKS is ordered, so we can index directly. We
+    # defensively clamp in case new_index is somehow out of range
+    # (shouldn't happen — rank_index() in ranks.py already clamps).
+    if 0 <= old_index < len(RANKS) and 0 <= new_index < len(RANKS):
+        from_def = RANKS[old_index]
+        to_def = RANKS[new_index]
+        return {
+            "from": {"name": from_def.name, "index": old_index},
+            "to":   {"name": to_def.name,   "index": new_index},
+            "xp":   xp,
+        }
+    return None
