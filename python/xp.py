@@ -46,10 +46,20 @@ from ranks import (
 XP_PER_FOCUSED_MINUTE = 10
 
 
-# "Focused" = kind='coding' AND has a closed duration_seconds. We
-# exclude open sessions (ended_at IS NULL) because we don't yet know
-# their final duration. The current open session's contribution will
-# appear in XP on its close + next /progress poll.
+# "Focused" = kind='coding'. We count both closed sessions (via their
+# stored `duration_seconds`) and the currently-open session (via
+# `julianday('now') - julianday(started_at)` in seconds). The latter
+# is what makes the XP / rank badge advance in real time as the user
+# focuses, rather than freezing until they switch apps.
+#
+# M3.2 originally excluded open sessions because XP was only ever
+# queried lazily (on /progress, which itself was only polled every
+# 5s). M3.4's quest HUD made "real-time focus credit" a user-visible
+# requirement; the same logic now lives in both compute_xp and
+# compute_total_focused_minutes via the shared _coding_seconds_sum
+# helper below. The CASE inside the SUM keeps the open-session path
+# consistent with the closed-session path — same `kind = 'coding'`
+# filter, same integer-second math.
 #
 # M3.4: XP is now `coding_xp + quest_bonus`. The quest bonus is the
 # sum of reward_xp for every quest row with completed=1. We compute
@@ -59,20 +69,49 @@ XP_PER_FOCUSED_MINUTE = 10
 # reader can see "coding minutes" and "quest rewards" as two
 # distinct lines on the XP scoreboard. The cost is one extra
 # round-trip per /progress call (~1ms on warm cache).
+def _coding_seconds_sum(conn: sqlite3.Connection) -> int:
+    """Total focused-seconds, including the in-progress session.
+
+    One source of truth for "how many seconds has the user focused
+    in coding kind, including the current block". Both `compute_xp`
+    and `compute_total_focused_minutes` route through this so the
+    open-session rule lives in exactly one place. A future
+    "split distracted time into its own kind" change would touch
+    this function and nothing else.
+
+    For the closed-session case the SUM reads `duration_seconds`
+    directly. For the open-session case (`ended_at IS NULL`) it
+    computes `(now - started_at)` in whole seconds via
+    `julianday(...)*86400`. The two paths are mutually exclusive in
+    the COALESCE so a session is never double-counted.
+    """
+    row = conn.execute(
+        "SELECT COALESCE(SUM("
+        "  COALESCE("
+        "    duration_seconds,"
+        "    CASE"
+        "      WHEN ended_at IS NULL"
+        "      THEN MAX(0, CAST((julianday('now') - julianday(started_at)) * 86400 AS INTEGER))"
+        "      ELSE NULL"
+        "    END"
+        "  )"
+        "), 0) AS total_seconds "
+        "FROM sessions "
+        "WHERE kind = 'coding' "
+        "  AND (duration_seconds IS NOT NULL OR ended_at IS NULL)"
+    ).fetchone()
+    return int(row["total_seconds"] or 0)
+
+
 def compute_xp(conn: sqlite3.Connection) -> int:
     """Return lifetime XP = coding XP + completed quest rewards.
 
-    Each minute of closed coding contributes XP_PER_FOCUSED_MINUTE.
-    Each completed quest contributes its reward_xp. Incomplete quests
-    contribute 0. Seconds are summed then divided by 60 to keep the
-    math integer.
+    Each focused minute (closed or in-progress) contributes
+    XP_PER_FOCUSED_MINUTE. Each completed quest contributes its
+    reward_xp. Incomplete quests contribute 0. Seconds are summed
+    then divided by 60 to keep the math integer.
     """
-    coding_row = conn.execute(
-        "SELECT COALESCE(SUM(duration_seconds), 0) AS total_seconds "
-        "FROM sessions "
-        "WHERE kind = 'coding' AND duration_seconds IS NOT NULL"
-    ).fetchone()
-    coding_xp = (int(coding_row["total_seconds"] or 0) // 60) * XP_PER_FOCUSED_MINUTE
+    coding_xp = (_coding_seconds_sum(conn) // 60) * XP_PER_FOCUSED_MINUTE
 
     bonus_row = conn.execute(
         "SELECT COALESCE(SUM(reward_xp), 0) AS total_xp "
@@ -91,13 +130,7 @@ def compute_total_focused_minutes(conn: sqlite3.Connection) -> int:
     Used by /progress.totalFocusedMinutes so the HUD can show "you've
     focused for X minutes total" without re-deriving from XP.
     """
-    row = conn.execute(
-        "SELECT COALESCE(SUM(duration_seconds), 0) AS total_seconds "
-        "FROM sessions "
-        "WHERE kind = 'coding' AND duration_seconds IS NOT NULL"
-    ).fetchone()
-    total_seconds = int(row["total_seconds"] or 0)
-    return total_seconds // 60
+    return _coding_seconds_sum(conn) // 60
 
 
 @dataclass

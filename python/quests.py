@@ -108,22 +108,42 @@ def _now_utc_iso() -> str:
 def _compute_today_minutes(conn: sqlite3.Connection) -> int:
     """Sum of today's coding-session minutes, rounded down to whole minutes.
 
-    Uses SQLite's `date(..., 'localtime')` to convert each session's
-    UTC `started_at` into the user's local date, then filters to
-    `date = today` AND `kind = 'coding'` AND `duration_seconds IS NOT
-    NULL` (the last filter excludes the currently-open session, whose
-    duration we don't yet know — it'll be credited on close + next
-    /state poll, the same way M3.2 credits it for XP).
+    Counts both closed sessions (via their stored `duration_seconds`)
+    and the currently-open session (via `julianday('now') -
+    julianday(started_at)` in seconds). The latter is what makes the
+    HUD's quest counter advance in real time as the user focuses,
+    rather than freezing until they switch apps.
+
+    M3.2's original design excluded open sessions from the SUM because
+    it was used only for lifetime XP, where waiting one polling
+    interval for the close was acceptable. M3.4 introduced the quest
+    HUD, which needs minute-by-minute feedback; a session that opens
+    at 09:00 and is still open at 09:05 must count as 5 minutes, not 0.
+
+    The CASE inside the SUM credits an open session only when its
+    `started_at` is today (local). A session that was opened yesterday
+    and is somehow still open tomorrow morning is attributed to
+    yesterday — same attribution rule the closed-session path uses,
+    just with "the session's start date" as the canonical key.
 
     Returns 0 when there are no qualifying sessions. The query uses
     the `idx_sessions_started_at` and `idx_sessions_kind` indexes
-    established in M3.1.
+    established in M3.1; the additional open-row branch reads the
+    same rows.
     """
     row = conn.execute(
-        "SELECT COALESCE(SUM(duration_seconds), 0) AS s "
+        "SELECT COALESCE(SUM("
+        "  COALESCE("
+        "    duration_seconds,"
+        "    CASE"
+        "      WHEN ended_at IS NULL"
+        "      THEN MAX(0, CAST((julianday('now') - julianday(started_at)) * 86400 AS INTEGER))"
+        "      ELSE NULL"
+        "    END"
+        "  )"
+        "), 0) AS s "
         "FROM sessions "
         "WHERE kind = 'coding' "
-        "  AND duration_seconds IS NOT NULL "
         "  AND date(started_at, 'localtime') = date('now', 'localtime')"
     ).fetchone()
     total_seconds = int(row["s"] or 0)

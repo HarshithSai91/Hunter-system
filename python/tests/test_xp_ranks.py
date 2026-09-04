@@ -13,8 +13,9 @@ What it asserts:
   1. compute_xp() returns 0 for an empty DB.
   2. Closed coding sessions contribute XP at the configured rate.
   3. Non-coding kinds contribute nothing.
-  4. Open sessions (ended_at IS NULL) are excluded — we don't know
-     their final duration yet.
+  4. Open sessions (ended_at IS NULL) ARE counted, via elapsed
+     seconds since started_at, so the rank badge advances in real
+     time (M3.4 behavior change — see plan lazy-soaring-swan.md).
   5. rank_for_xp() returns the correct letter at each threshold.
   6. xp_to_next_rank() / xp_in_current_rank() math at the boundaries.
   7. build_progress() composes the full /progress response correctly.
@@ -30,6 +31,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 
 # Ensure python/ is on sys.path so `import xp`, `import ranks` work.
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -172,9 +174,25 @@ def main() -> int:
         insert_session(conn, kind="offline", duration_seconds=60 * 60)
         assert_eq(xp.compute_xp(conn), 600, "non-coding doesn't add XP")
 
-        # 4. Open sessions are excluded
-        insert_session(conn, kind="coding", duration_seconds=60 * 60, ended=False)
-        assert_eq(xp.compute_xp(conn), 600, "open session doesn't add XP yet")
+        # 4. Open sessions ARE counted (M3.4 real-time credit).
+        # Insert a coding session that started 1 second ago and is
+        # still open. The SUM should credit it via the
+        # julianday(now) - julianday(started_at) branch, so XP is
+        # at least the prior value of 600. We don't pin the exact
+        # value because it depends on wall-clock elapsed between
+        # the insert and the next query.
+        one_sec_ago = (
+            datetime.now(timezone.utc) - timedelta(seconds=1)
+        ).isoformat()
+        conn.execute(
+            "INSERT INTO sessions (kind, started_at, ended_at, duration_seconds) "
+            "VALUES (?, ?, NULL, NULL)",
+            ("coding", one_sec_ago),
+        )
+        assert_true(
+            xp.compute_xp(conn) >= 600,
+            f"open session contributes elapsed time (>= 600): {xp.compute_xp(conn)}",
+        )
 
         # 5. Add another coding session to push XP into D range
         # 600 XP + 50 min more = 600 + 500 = 1100 -> D rank

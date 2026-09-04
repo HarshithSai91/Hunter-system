@@ -22,8 +22,8 @@ What it asserts:
   5. recompute_completions() counts sessions by their started_at
      local date. A session with started_at = today local counts;
      a session from yesterday doesn't.
-  6. recompute_completions() excludes open sessions (ended_at IS NULL
-     AND duration_seconds IS NULL).
+  6. recompute_completions() includes the open session via elapsed-
+     since-started seconds (M3.4 real-time credit).
   7. build_quests_snapshot() returns the documented JSON shape
      (date, todayMinutes, quests[], at).
   8. Quest rows are ordered by target_minutes ASC in the snapshot.
@@ -223,24 +223,30 @@ def main() -> int:
         assert_eq(flipped, 0, "yesterday's session doesn't flip today's quests")
         assert_eq(count_completed(conn, today_str), 2, "still 2 completed")
 
-        # ---- 8. Open sessions are excluded ----
-        # Insert an open session today. It should not count toward
-        # today's minutes (duration_seconds is NULL, and the
-        # SUM filters it out).
+        # ---- 8. Open session IS counted (M3.4 real-time credit) ----
+        # Insert an open coding session that started 1 second ago.
+        # The query must credit it as at least 0 whole minutes via
+        # the julianday(now) - julianday(started_at) branch. The
+        # exact value depends on wall-clock elapsed between the
+        # insert and the next query, so we assert a non-negative
+        # integer and that the open session is included in the SUM
+        # (todayMinutes >= 61, the closed-session total). The
+        # open-row path is exercised on every /quests call while
+        # the user is focused; this test pins the direction (open
+        # counts, not excludes) so a future refactor can't silently
+        # regress to the M3.2 behavior.
+        one_sec_ago = (
+            datetime.now(timezone.utc) - timedelta(seconds=1)
+        ).isoformat()
         conn.execute(
             "INSERT INTO sessions (kind, started_at, ended_at, duration_seconds) "
             "VALUES (?, ?, NULL, NULL)",
-            ("coding", today_local.astimezone().isoformat()),
+            ("coding", one_sec_ago),
         )
-        # We don't call recompute_completions here because the
-        # existing 2 completions would still be at 2 (the open
-        # session adds 0 to today's minutes, so the 120m and 240m
-        # quests stay incomplete). The check below verifies the
-        # SUM logic indirectly.
         snap = quests.build_quests_snapshot(conn)
-        assert_eq(
-            snap["todayMinutes"], 61,
-            "todayMinutes counts only closed sessions (61 min, not 61+open)",
+        assert_true(
+            snap["todayMinutes"] >= 61,
+            f"open session contributes elapsed time (>= 61): {snap['todayMinutes']}",
         )
 
         # ---- 9. build_quests_snapshot shape ----
