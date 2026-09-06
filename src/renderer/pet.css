@@ -290,3 +290,176 @@ body:active {
   color: rgba(29, 29, 31, 0.55);
   font-style: italic;
 }
+
+/*
+ * M3.5: persistent XP / rank-bar HUD.
+ *
+ * Always visible (no `hidden` attribute). 12px tall, anchored to the
+ * top of the 220x220 window. The bar does NOT block the pet sprite —
+ * the sprite is `object-fit: contain` and centered in the flex parent
+ * (.pet at pet.css:33-39), so a 12px top strip overlays a thin sliver
+ * of the chibi's top edge but leaves the rest fully visible.
+ *
+ * `data-rank` on the root element drives the fill color via the six
+ * attribute selectors below. We use a CSS custom property so the
+ * selector stays readable and the fill rule stays one line.
+ */
+.xp-bar {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  height: 12px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  z-index: 850; /* below ctx-menu (1000), above pet sprite (0) */
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+               "Helvetica Neue", sans-serif;
+  font-size: 9px;
+  color: #1d1d1f;
+  user-select: none;
+  -webkit-user-select: none;
+  /* Same translucent + macOS-blur treatment as .quest-hud. */
+  background: rgba(245, 245, 245, 0.85);
+  -webkit-backdrop-filter: var(--macos-blur, blur(20px));
+  backdrop-filter: var(--macos-blur, blur(20px));
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 4px;
+  padding: 0 4px;
+  /* Visual layer only — drag from anywhere outside the bar still
+     works because the bar is small and the .pet drag handler sits
+     on the flex parent. `pointer-events: auto` is set so a future
+     click-to-show-details affordance is trivial; for M3.5 itself
+     there's nothing to click, so this is just future-proofing. */
+  pointer-events: auto;
+}
+
+.xp-bar__letter {
+  flex: 0 0 12px;
+  text-align: center;
+  font-weight: 700;
+  font-size: 9px;
+  /* Letter color matches the fill, driven by the same data-rank
+     custom property. */
+  color: var(--rank-fg, #9aa0a6);
+}
+
+.xp-bar__track {
+  flex: 1 1 auto;
+  height: 6px;
+  background: rgba(0, 0, 0, 0.08);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.xp-bar__fill {
+  height: 100%;
+  width: 0%; /* JS sets this via inline style on every /progress poll */
+  background: var(--rank-fg, #9aa0a6);
+  /* 200ms ease width transition so XP gains feel smooth, not jumpy.
+     At 5s polling cadence, the bar moves once every 5s; the 200ms
+     tween makes each step look like a fill animation rather than
+     a tick. */
+  transition: width 200ms ease;
+}
+
+.xp-bar__text {
+  flex: 0 0 auto;
+  font-size: 9px;
+  color: rgba(29, 29, 31, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Six rank colors. One selector per tier, each sets --rank-fg which
+   both the fill background and the letter color consume. The S rank
+   uses the chibi-demon palette's signature purple to keep the
+   "endgame" feel distinct from the metallic tiers below it. */
+.xp-bar[data-rank="E"] { --rank-fg: #9aa0a6; }
+.xp-bar[data-rank="D"] { --rank-fg: #cd7f32; }
+.xp-bar[data-rank="C"] { --rank-fg: #c0c0c0; }
+.xp-bar[data-rank="B"] { --rank-fg: #ffd700; }
+.xp-bar[data-rank="A"] { --rank-fg: #7df9ff; }
+.xp-bar[data-rank="S"] { --rank-fg: #e4a3ff; }
+
+/*
+ * M3.5: XP details panel. Mirrors .quest-hud shape (translucent,
+ * hidden by default, right-click toggled). Anchored to top of the
+ * window because the persistent XP bar is at top — the detail
+ * panel sits just below it when open. This is the only case where
+ * TWO persistent / semi-persistent panels can be on screen at
+ * once (bar + detail + quest HUD). Each claims its own spatial
+ * band, no overlap.
+ */
+.xp-detail {
+  position: absolute;
+  top: 26px;        /* sits below the 12px XP bar + 6px top inset */
+  left: 6px;
+  right: 6px;
+  max-height: 130px;
+  overflow: hidden;
+  z-index: 870;     /* below ctx-menu (1000), above xp-bar (850) */
+  background: rgba(245, 245, 245, 0.92);
+  -webkit-backdrop-filter: var(--macos-blur, blur(20px));
+  backdrop-filter: var(--macos-blur, blur(20px));
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+               "Helvetica Neue", sans-serif;
+  font-size: 10px;
+  color: #1d1d1f;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+  pointer-events: auto;
+}
+.xp-detail[hidden] { display: none; }
+.xp-detail__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 4px 8px 2px 8px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+.xp-detail__title { font-weight: 600; font-size: 10px; }
+.xp-detail__next {
+  font-size: 9px;
+  color: rgba(29, 29, 31, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+.xp-detail__tiers {
+  list-style: none;
+  margin: 0;
+  padding: 2px 0;
+  max-height: 96px;
+  overflow-y: auto;
+}
+.xp-detail__tier {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  font-size: 10px;
+}
+.xp-detail__tier--current { font-weight: 700; }
+.xp-detail__tier--cleared .xp-detail__name { color: rgba(29, 29, 31, 0.45); }
+.xp-detail__tier-letter {
+  flex: 0 0 14px;
+  text-align: center;
+  font-weight: 700;
+}
+.xp-detail__tier-name { flex: 1 1 auto; }
+.xp-detail__tier-threshold {
+  flex: 0 0 auto;
+  font-size: 9px;
+  color: rgba(29, 29, 31, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+.xp-detail__empty {
+  padding: 8px;
+  text-align: center;
+  font-size: 10px;
+  color: rgba(29, 29, 31, 0.55);
+  font-style: italic;
+}

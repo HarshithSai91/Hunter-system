@@ -35,6 +35,7 @@
       <li class="ctx-menu__item" role="menuitem" data-action="hide">Hide</li>
       <li class="ctx-menu__item" role="menuitem" data-action="settings">Settings…</li>
       <li class="ctx-menu__item" role="menuitem" data-action="toggleHud">Show Quests</li>
+      <li class="ctx-menu__item" role="menuitem" data-action="toggleXpDetail">Show XP Details</li>
       <li class="ctx-menu__item" role="menuitem" data-action="resetPos">Reset Position</li>
       <li class="ctx-menu__sep" role="separator"></li>
       <li class="ctx-menu__item ctx-menu__item--danger" role="menuitem" data-action="quit">Quit</li>
@@ -54,6 +55,39 @@
       </div>
       <ul id="quest-hud-list" class="quest-hud__list"></ul>
       <div id="quest-hud-empty" class="quest-hud__empty" hidden>Backend offline</div>
+    </div>
+
+    <!--
+      M3.5: persistent XP / rank-bar HUD. Always visible — no
+      `hidden` attribute, no toggle. The 6-rank color is set by
+      `data-rank` (E/D/C/B/A/S), driven by pet.js:renderXpBar()
+      on every /progress response. The 12px top strip overlays
+      a thin sliver of the chibi's top edge (the sprite is
+      object-fit: contain inside the flex parent) — the chibi
+      stays fully visible.
+    -->
+    <div id="xp-bar" class="xp-bar" data-rank="E" aria-label="Hunter rank progress">
+      <span id="xp-bar-letter" class="xp-bar__letter">E</span>
+      <div class="xp-bar__track">
+        <div id="xp-bar-fill" class="xp-bar__fill"></div>
+      </div>
+      <span id="xp-bar-text" class="xp-bar__text">0 / 0</span>
+    </div>
+
+    <!--
+      M3.5: XP details panel (the "Show XP Details" right-click
+      item). Hidden by default. Same pattern as #quest-hud —
+      toggled locally, data is refreshed on every /progress poll
+      regardless of visibility, so opening it shows fresh data
+      without a flash of stale content.
+    -->
+    <div id="xp-detail" class="xp-detail" role="region" aria-label="Rank progression" hidden>
+      <div class="xp-detail__header">
+        <span class="xp-detail__title">Rank Progression</span>
+        <span id="xp-detail-next" class="xp-detail__next"></span>
+      </div>
+      <ul id="xp-detail-tiers" class="xp-detail__tiers"></ul>
+      <div id="xp-detail-empty" class="xp-detail__empty" hidden>Backend offline</div>
     </div>
 
     <script src="pet.js"></script>

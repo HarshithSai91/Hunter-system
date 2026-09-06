@@ -208,7 +208,9 @@
       // Even on a transient-blocked tick, still update the HUD with
       // fresh quest progress — the HUD is a separate visual layer
       // and should not be held hostage by the transient.
+      // M3.5: same posture for the XP bar / detail panel.
       pollQuestsOnce();
+      pollProgressOnce();
       return;
     }
     setExpression(expr);
@@ -217,7 +219,12 @@
     // update the HUD. We don't await it inline so a slow /quests
     // doesn't delay the next expression update — the awaited
     // /state is the hot path.
+    // M3.5: same piggyback for /progress. The bar moves with the
+    // same 5s cadence as the quest HUD, so the two stay in sync
+    // (a /state tick and a /progress tick are never visibly out
+    // of phase for more than one polling interval).
     pollQuestsOnce();
+    pollProgressOnce();
   }
 
   /**
@@ -246,6 +253,147 @@
       return;
     }
     renderQuests(snapshot);
+  }
+
+  /**
+   * M3.5: one /progress poll + XP bar/detail render. Mirror of
+   * pollQuestsOnce — same contract (best-effort, never throws,
+   * silent on catastrophic IPC failure), same call sites
+   * (transient branch + normal branch of pollOnce).
+   *
+   * The renderers below are pure functions of the snapshot. They
+   * always update the DOM regardless of whether #xp-detail is
+   * currently hidden — opening the detail panel later shows
+   * fresh data without a flash of stale content.
+   */
+  async function pollProgressOnce() {
+    if (!hunter.progress || typeof hunter.progress.get !== 'function') {
+      return; // Bridge not built yet — first few ms of boot.
+    }
+    let snapshot;
+    try {
+      snapshot = await hunter.progress.get();
+    } catch (_err) {
+      // Catastrophic IPC failure. Don't spam the console — the
+      // next successful poll will recover.
+      return;
+    }
+    renderXpBar(snapshot);
+    renderXpDetail(snapshot);
+  }
+
+  /**
+   * Render the /progress snapshot into the persistent XP bar.
+   *
+   * Always updates the DOM (bar is always visible — no hidden
+   * attribute). Three pieces:
+   *   1. data-rank attribute → drives the fill color via the six
+   *      .xp-bar[data-rank="X"] selectors in pet.css.
+   *   2. letter text → the small E/D/C/B/A/S badge on the left.
+   *   3. fill width + numeric text → progress within the rank.
+   *
+   * Defensive against bad payloads: a missing rankIndex falls
+   * back to 0 (E), non-numeric XP clamps to 0, a 0 xpForRank
+   * (impossible given the rank table, but be defensive) shows
+   * 100% fill and "MAX" text. S rank is the only realistic path
+   * to xpForRank === 0.
+   */
+  function renderXpBar(snapshot) {
+    if (!xpBarEl) return;
+    if (!snapshot || snapshot.offline === true) {
+      // Backend unreachable. Same posture as the offline quest
+      // HUD: show the default rank (E) with 0% fill and a
+      // dimmed "offline" text so the user knows the bar is
+      // alive but the backend isn't talking.
+      xpBarEl.setAttribute('data-rank', 'E');
+      xpBarLetterEl.textContent = 'E';
+      xpBarFillEl.style.width = '0%';
+      xpBarTextEl.textContent = 'offline';
+      return;
+    }
+    // Defensive rankIndex clamp. Mirror of rank-tracker.js:88-90.
+    // Anything outside 0..5 falls back to 0 (E) so a future
+    // python regression can't crash the renderer.
+    let rankIndex = typeof snapshot.rankIndex === 'number' ? snapshot.rankIndex : 0;
+    if (!Number.isInteger(rankIndex) || rankIndex < 0 || rankIndex > 5) rankIndex = 0;
+    // Look up the letter from the snapshot's `ranks` table —
+    // NOT hardcoded — so any future rank-table changes from
+    // python ship through. Fall back to snapshot.rank (the
+    // pre-computed field) and finally to 'E' for safety.
+    const letter = (Array.isArray(snapshot.ranks) && snapshot.ranks[rankIndex] && snapshot.ranks[rankIndex].name)
+      || snapshot.rank
+      || 'E';
+    // Number(...) coerces, || 0 catches NaN (NaN is falsy), Math.max
+    // catches negative values. Same defensive posture as
+    // rank-tracker.js for rankIndex.
+    const xpInRank = Math.max(0, Number(snapshot.xpInRank) || 0);
+    const xpForRank = Math.max(0, Number(snapshot.xpForRank) || 0);
+    // xpForRank === 0 means S rank (endgame) — show full bar.
+    // The 200ms CSS transition on .xp-bar__fill makes the
+    // jump from 99% to 100% on rank-up look intentional.
+    const pct = xpForRank > 0 ? Math.min(100, (xpInRank / xpForRank) * 100) : 100;
+
+    xpBarEl.setAttribute('data-rank', letter);
+    xpBarLetterEl.textContent = letter;
+    xpBarFillEl.style.width = `${pct}%`;
+    xpBarTextEl.textContent = xpForRank > 0
+      ? `${xpInRank} / ${xpForRank}`
+      : 'MAX';
+  }
+
+  /**
+   * Render the /progress snapshot into the XP details panel
+   * (the "Show XP Details" right-click item). The panel is
+   * hidden by default; this renderer always updates the DOM
+   * regardless of visibility, same as renderQuests.
+   *
+   * Output: a 6-row <ul> with one row per rank tier. The
+   * current tier is bolded, cleared tiers are dimmed, locked
+   * tiers are plain. The header line shows "Next: D in 1,243
+   * XP" or "MAX rank" at S.
+   */
+  function renderXpDetail(snapshot) {
+    if (!xpDetailEl) return;
+    if (!snapshot || snapshot.offline === true) {
+      // Offline: clear the list, show the "Backend offline"
+      // placeholder. Same shape as the offline quest HUD.
+      xpDetailTiersEl.innerHTML = '';
+      xpDetailNextEl.textContent = '';
+      xpDetailEmptyEl.hidden = false;
+      return;
+    }
+    xpDetailEmptyEl.hidden = true;
+    // Header next-line. At S rank, xpToNext is 0 and there's
+    // no ranks[currentIdx + 1] — show "MAX rank" instead.
+    const xpToNext = Number(snapshot.xpToNext) || 0;
+    const currentIdx = Number(snapshot.rankIndex) || 0;
+    const nextName = (Array.isArray(snapshot.ranks) && snapshot.ranks[currentIdx + 1] && snapshot.ranks[currentIdx + 1].name) || null;
+    xpDetailNextEl.textContent = nextName
+      ? `Next: ${nextName} in ${xpToNext} XP`
+      : 'MAX rank';
+
+    // Build the 6 tier rows. We rebuild the whole list each
+    // poll (mirrors the M3.4 quest HUD pattern at pet.js — 6
+    // rows, sub-ms cost, simpler than diffing). rank letters
+    // are hardcoded A-Z so escaping is paranoia, but it's
+    // consistent with the M3.4 pattern and the cost is one
+    // function call per row.
+    const rows = [];
+    for (const t of (snapshot.ranks || [])) {
+      const isCurrent = t.index === currentIdx;
+      const isCleared = t.index < currentIdx;
+      const classes = ['xp-detail__tier'];
+      if (isCurrent) classes.push('xp-detail__tier--current');
+      if (isCleared) classes.push('xp-detail__tier--cleared');
+      rows.push(
+        '<li class="' + classes.join(' ') + '">' +
+          '<span class="xp-detail__tier-letter">' + escapeHtml(t.name) + '</span>' +
+          '<span class="xp-detail__tier-name">' + (isCurrent ? 'Current' : (isCleared ? 'Cleared' : 'Locked')) + '</span>' +
+          '<span class="xp-detail__tier-threshold">' + t.threshold.toLocaleString() + ' XP</span>' +
+        '</li>'
+      );
+    }
+    xpDetailTiersEl.innerHTML = rows.join('');
   }
 
   /**
@@ -413,6 +561,26 @@
     console.warn('[pet] one or more #quest-hud* elements missing; HUD will be inert');
   }
 
+  // M3.5: cached references to the persistent XP bar (always visible)
+  // and the XP details panel (right-click toggled). Same boot-time
+  // pattern as the quest HUD above — grab once, reuse on every poll.
+  const xpBarEl = document.getElementById('xp-bar');
+  const xpBarLetterEl = document.getElementById('xp-bar-letter');
+  const xpBarFillEl = document.getElementById('xp-bar-fill');
+  const xpBarTextEl = document.getElementById('xp-bar-text');
+  const xpDetailEl = document.getElementById('xp-detail');
+  const xpDetailNextEl = document.getElementById('xp-detail-next');
+  const xpDetailTiersEl = document.getElementById('xp-detail-tiers');
+  const xpDetailEmptyEl = document.getElementById('xp-detail-empty');
+
+  if (!xpBarEl || !xpBarLetterEl || !xpBarFillEl || !xpBarTextEl ||
+      !xpDetailEl || !xpDetailNextEl || !xpDetailTiersEl || !xpDetailEmptyEl) {
+    // Same non-fatal posture as the quest HUD: log, but don't break
+    // the rest of the pet. The "Show XP Details" menu item still
+    // appears, the toggle is just a no-op.
+    console.warn('[pet] one or more #xp-bar*/#xp-detail* elements missing; XP HUD will be inert');
+  }
+
   /**
    * Toggle the daily-quests HUD. Pure DOM: flips the `hidden`
    * attribute and the `hudOpen` boolean. Main process is not
@@ -427,6 +595,18 @@
     if (!questHudEl) return;
     hudOpen = !hudOpen;
     questHudEl.hidden = !hudOpen;
+  }
+
+  // M3.5: parallel to toggleHud, for the "Show XP Details" menu
+  // item. The persistent XP bar (#xp-bar) is always visible; this
+  // toggles the larger #xp-detail panel that shows the full 6-tier
+  // roadmap. Same renderer-only pattern — main never knows whether
+  // the panel is open.
+  let xpDetailOpen = false;
+  function toggleXpDetail() {
+    if (!xpDetailEl) return;
+    xpDetailOpen = !xpDetailOpen;
+    xpDetailEl.hidden = !xpDetailOpen;
   }
 
   /**
@@ -672,11 +852,12 @@
    * has the panel open.
    */
   const MENU_ACTIONS = {
-    hide:      () => hunter.window.hide(),
-    settings:  () => hunter.window.openSettings(),
-    toggleHud: () => toggleHud(),
-    resetPos:  () => hunter.window.resetPos(),
-    quit:      () => hunter.window.quit(),
+    hide:           () => hunter.window.hide(),
+    settings:       () => hunter.window.openSettings(),
+    toggleHud:      () => toggleHud(),
+    toggleXpDetail: () => toggleXpDetail(),
+    resetPos:       () => hunter.window.resetPos(),
+    quit:           () => hunter.window.quit(),
   };
 
   /**
@@ -830,6 +1011,17 @@
     mapState: (state) => stateToExpression(state),
     /** M3.3: trigger a rank-up transient locally, without actually earning XP. */
     testRankUp: () => playTransient('rank-up', RANK_UP_DURATION_MS),
+    /** M3.5: force a /progress poll and apply the XP bar render. */
+    pollProgress: () => pollProgressOnce(),
+    /** M3.5: read the XP bar's current state. Useful for verifying
+     *  that data-rank flipped correctly after a rank-up, or that
+     *  the fill width is in [0, 100]. */
+    getXpBar: () => ({
+      rank: xpBarEl ? xpBarEl.getAttribute('data-rank') : null,
+      letter: xpBarLetterEl ? xpBarLetterEl.textContent : null,
+      width: xpBarFillEl ? xpBarFillEl.style.width : null,
+      text: xpBarTextEl ? xpBarTextEl.textContent : null,
+    }),
   });
 
   // ---------------------------------------------------------------- boot
