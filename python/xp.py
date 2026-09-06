@@ -24,11 +24,13 @@ XP rate:
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
+from sessions import SessionTracker  # M3.6: used by reset_xp below
 from ranks import (
     RANKS,
     rank_for_xp,
@@ -44,6 +46,9 @@ from ranks import (
 # 10 XP per focused minute = 600 XP per hour = a noticeable reward for
 # real focus blocks. Tunable from here.
 XP_PER_FOCUSED_MINUTE = 10
+
+
+log = logging.getLogger("hunter.xp")
 
 
 # "Focused" = kind='coding'. We count both closed sessions (via their
@@ -131,6 +136,56 @@ def compute_total_focused_minutes(conn: sqlite3.Connection) -> int:
     focused for X minutes total" without re-deriving from XP.
     """
     return _coding_seconds_sum(conn) // 60
+
+
+# --- destructive inverse (M3.6) --------------------------------------------
+#
+# The Reset XP feature in the settings popover (M3.6) needs a way to wipe
+# every XP-bearing row in one shot. We expose a single helper here so
+# the python route is one line and the operation is independently
+# testable from test_reset_xp.py. Paired with compute_xp in the import
+# list — the inverse is discoverable.
+#
+# We don't reset the main-process RankTracker / QuestTracker here; that
+# is the responsibility of the IPC handler in src/main/ipc.js, which
+# calls tracker.reset() only after a successful 200 response. This
+# separation means a python-side wipe failure (e.g. DB locked) doesn't
+# also blow away the in-process trackers — they keep their pre-wipe
+# state and the user's UI degrades to "stale rank badge for 5s" rather
+# than "ranker crash on the next poll."
+def reset_xp(conn: sqlite3.Connection, tracker: "SessionTracker") -> None:
+    """Wipe all XP-bearing data. Inverse of compute_xp.
+
+    Order matters:
+      1. tracker.flush() — close any open session so we don't
+         try to UPDATE a row we're about to DELETE. flush() sets
+         ended_at=now() and computes duration_seconds.
+      2. tracker.reset() — clear FSM state. Without this, the
+         post-reset focus block is a no-op in record() because
+         `kind == self._last_kind` (sessions.py:163) returns
+         early and _open() never fires.
+      3. DELETE FROM sessions — all rows, including the one we
+         just flushed. flush() closed it; we delete it now.
+      4. DELETE FROM daily_quests — ALL rows including
+         yesterday's incomplete quests. The next /quests call
+         re-inserts today's 4 starter rows via
+         ensure_today_quests (idempotent INSERT OR IGNORE).
+
+    No transaction wrapper: SQLite's autocommit mode
+    (isolation_level=None, db.py:131-132) commits each statement
+    independently. A crash between steps 3 and 4 would leave an
+    empty sessions + full daily_quests — user sees zero rank but
+    stale quest data. Acceptable: power loss mid-reset is a
+    once-in-a-lifetime event, and the next /quests call rebuilds
+    the quest table from scratch. If this ever becomes a real
+    concern, wrap in `with conn:`.
+    """
+    assert isinstance(tracker, SessionTracker), "tracker must be a SessionTracker"
+    tracker.flush()
+    tracker.reset()
+    conn.execute("DELETE FROM sessions")
+    conn.execute("DELETE FROM daily_quests")
+    log.info("reset_xp: wiped sessions + daily_quests tables")
 
 
 @dataclass

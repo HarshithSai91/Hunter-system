@@ -128,6 +128,25 @@ class QuestTracker {
 
     return newlyCompleted;
   }
+
+  /**
+   * Re-seed the tracker on the next observation. Used by the
+   * M3.6 Reset XP flow after a successful wipe.
+   *
+   * Why: this is a CORRECTNESS fix, not just symmetry. Without
+   * reset(), the next /quests poll after a wipe would insert
+   * 4 fresh quest rows with new IDs, and the tracker would
+   * diff all 4 as newly-completed, firing 4 phantom
+   * EXPRESSION_SET('quest-complete') transients in a row. The
+   * renderer's playTransient() serializes them but the user
+   * would see a 12-second celebration cascade on a clean-slate
+   * launch. reset() makes the next observation a seed.
+   *
+   * Idempotent.
+   */
+  reset() {
+    this._lastCompletedIds = null;
+  }
 }
 
 module.exports = { QuestTracker };

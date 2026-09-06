@@ -54,6 +54,7 @@ const IPC = {
   EXPRESSIONS_GET:        'expressions:get',
   STATE_GET:              'state:get',
   PROGRESS_GET:           'progress:get',  // M3.2 — XP / rank / totalFocusedMinutes
+  PROGRESS_RESET:         'progress:reset', // M3.6 — wipe XP / sessions / quests
   QUESTS_GET:             'quests:get',    // M3.4 — daily quests snapshot
 };
 
@@ -121,6 +122,18 @@ contextBridge.exposeInMainWorld('hunter', {
      * for the gamification layer.
      */
     get: () => ipcRenderer.invoke(IPC.PROGRESS_GET),
+
+    /**
+     * M3.6: wipe all XP-bearing data. Resolves to { ok: true } on
+     * success. On failure, resolves to { ok: false, error: <reason> }
+     * where reason is one of classifyError()'s return values
+     * (e.g. 'python-not-ready', 'http-error'). Never rejects.
+     *
+     * The handler in main also resets the in-process RankTracker
+     * and QuestTracker on success, so the next /progress / /quests
+     * poll re-seeds cleanly instead of firing phantom transitions.
+     */
+    reset: () => ipcRenderer.invoke(IPC.PROGRESS_RESET),
   },
 
   // --- v3 daily quests (M3.4) ---------------------------------------------

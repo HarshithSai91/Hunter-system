@@ -72,6 +72,21 @@ const IPC = {
   // the handler returns { offline: true, reason, ..., todayMinutes: 0,
   // quests: [] }.
   QUESTS_GET:       'quests:get',
+
+  // v3 Reset XP (M3.6): settings renderer calls this to wipe the
+  // sessions + daily_quests tables and return the user to rank E
+  // with 0 XP. Request/response (handle/invoke) because the
+  // renderer needs to know success/failure to decide whether to
+  // close the settings window and to show an inline error.
+  //
+  // Python endpoint: POST /progress/reset.
+  //
+  // Contract: never throws. On backend failure the handler returns
+  // { ok: false, error: <reason> } where reason is one of the
+  // classifyError() return values (e.g. 'python-not-ready',
+  // 'http-error', etc.). The python-side 503 path (db_conn is
+  // None) becomes 'http-error' here.
+  PROGRESS_RESET:   'progress:reset',
 };
 
 module.exports = IPC;

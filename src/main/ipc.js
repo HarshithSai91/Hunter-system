@@ -260,6 +260,65 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
     return result;
   });
 
+  // M3.6: Reset XP — destructive inverse of /progress. The settings
+  // popover calls this when the user confirms a wipe. We hit
+  // POST /progress/reset on the python side and, on a successful
+  // 200, reset our in-process trackers so the next /progress /
+  // /quests poll re-seeds cleanly instead of firing phantom
+  // transitions.
+  //
+  // The two trackers are reset ONLY on success. A python-side
+  // failure (503, timeout, ECONNREFUSED) leaves the trackers
+  // alone — the DB is unwiped and the user's UI degrades to
+  // "stale rank badge for 5s" rather than "tracker crash on
+  // the next poll." Mirrors the never-throws contract of
+  // STATE_GET / PROGRESS_GET / QUESTS_GET but returns
+  // {ok: false, error: <reason>} instead of a synthetic payload —
+  // the *read* paths return degraded data; the *write* path
+  // returns an error string.
+  ipcMain.handle(IPC.PROGRESS_RESET, async () => {
+    let client;
+    try {
+      client = pythonStatus.getClient();
+    } catch (err) {
+      const reason = classifyError(err);
+      console.warn(`[main] progress:reset offline (${reason}):`, err.message);
+      return { ok: false, error: reason };
+    }
+    let result;
+    try {
+      // null body: postJson sends content-length: 0, content-type:
+      // application/json (because body !== undefined). The python
+      // route reads no fields from the body, so this is the
+      // minimal-cost POST. An empty object would also work.
+      result = await client.postJson('/progress/reset', null);
+    } catch (err) {
+      const reason = classifyError(err);
+      console.warn(`[main] progress:reset failed (${reason}):`, err.message);
+      return { ok: false, error: reason };
+    }
+    // The wipe is authoritative. Reset our in-process trackers so
+    // they don't fire phantom transitions on the next poll.
+    //
+    // questTracker.reset() is a CORRECTNESS fix: without it, the
+    // next /quests poll inserts 4 fresh quest rows with new IDs,
+    // and the tracker would diff all 4 as newly-completed, firing
+    // 4 phantom transients in a row. The user would see a
+    // 12-second celebration cascade on a clean-slate launch.
+    //
+    // rankTracker.reset() is SYMMETRY/INSURANCE: downgrades are
+    // silent today per rank-tracker.js:102-107, so the existing
+    // code already produces the correct behavior (no animation,
+    // bar updates on next render). We call reset() anyway so the
+    // in-process state matches the wiped DB exactly — symmetry
+    // with questTracker.reset() and insurance against future
+    // tracker changes.
+    rankTracker.reset();
+    questTracker.reset();
+    console.log('[main] progress:reset: wiped sessions + daily_quests, trackers re-seeded');
+    return { ok: true };
+  });
+
   // M3.3: main owns the progress polling loop (NOT the renderer).
   // Reason: the pet window is `showInactive()` (M2.3 fix), which
   // means Chromium throttles setInterval in it. Renderer-driven

@@ -183,6 +183,27 @@ class SessionTracker:
             return
         self._close_open(ended_at=datetime.now(timezone.utc).isoformat())
 
+    def reset(self) -> None:
+        """Clear all FSM state. Idempotent.
+
+        Used by xp.reset_xp() AFTER the row DELETE, so a fresh
+        focus block can be persisted. flush() only closes the
+        open row (line 184); it does NOT touch `_last_kind`.
+        Without this method, the very next record() call on the
+        same `kind` would no-op because `kind == self._last_kind`
+        (line 163) returns early and `_open()` never fires — the
+        post-reset focus block would be lost.
+
+        The first three fields are already cleared by flush() in
+        the common path; we set them again here to handle the
+        crash-recovery case where `_adopt_open_session()` (line
+        115) may have populated them before the wipe.
+        """
+        self._open_id = None
+        self._open_kind = None
+        self._open_started_at = None
+        self._last_kind = None
+
     # ---- helpers --------------------------------------------------------
 
     @staticmethod

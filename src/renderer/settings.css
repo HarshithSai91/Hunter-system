@@ -269,3 +269,77 @@ html, body {
   background: rgba(0, 0, 0, 0.08);
   color: rgba(0, 0, 0, 0.78);
 }
+
+/*
+ * M3.6: Reset XP "danger zone" block.
+ *
+ * The danger zone uses the same .settings__section / .settings__section-title
+ * pattern as the existing M2.4c override lists, with a --danger modifier
+ * on the section for a faint red top border (subtle visual signal that
+ * this section contains destructive actions). The destructive button
+ * itself uses .settings__btn--danger.
+ *
+ * The hint text is small + dim so the user reads the button label
+ * first; the hint is reinforcement, not the headline.
+ *
+ * The error line uses the system red — the same color Apple uses
+ * for form validation. A failed reset (e.g. python offline) is a
+ * recoverable error, not a crash, so the styling is informative
+ * rather than alarming.
+ */
+.settings__section--danger {
+  border-top: 1px solid rgba(200, 60, 60, 0.18);
+  padding-top: 12px;
+  margin-top: 4px;
+}
+
+.settings__btn--danger {
+  background: rgba(220, 60, 60, 0.85);
+  border-color: rgba(180, 40, 40, 0.9);
+  color: #ffffff;
+}
+.settings__btn--danger:hover {
+  background: rgba(220, 60, 60, 0.95);
+  border-color: rgba(180, 40, 40, 1.0);
+}
+.settings__btn--danger:active {
+  background: rgba(180, 40, 40, 0.95);
+}
+.settings__btn--danger:disabled {
+  /* When the user hasn't typed the rank letter yet, the button
+     is disabled. We desaturate and dim it so it looks inactive
+     without losing the "this is destructive" hint. */
+  background: rgba(220, 60, 60, 0.35);
+  border-color: rgba(180, 40, 40, 0.4);
+  color: rgba(255, 255, 255, 0.7);
+  cursor: not-allowed;
+}
+
+.settings__text-input--narrow {
+  /* Override the default flex: 1 on .settings__text-input so the
+     one-letter input doesn't sprawl. 32px is wide enough for the
+     letter + a bit of padding, narrow enough to make it obvious
+     that only one character is expected. */
+  flex: 0 0 32px;
+  width: 32px;
+  text-align: center;
+  text-transform: uppercase;
+  font-weight: 600;
+}
+
+.settings__hint {
+  font-size: 11px;
+  color: rgba(0, 0, 0, 0.55);
+  flex: 1;
+  line-height: 1.4;
+}
+
+.settings__error {
+  font-size: 11px;
+  color: #c42d2d;
+  padding: 4px 0 0 0;
+  line-height: 1.4;
+}
+.settings__error[hidden] {
+  display: none;
+}

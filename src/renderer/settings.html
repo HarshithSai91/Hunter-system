@@ -99,6 +99,50 @@
         <div id="distractor-chips" class="settings__chips"></div>
       </section>
 
+      <!--
+        M3.6: Reset XP — destructive, typed-confirmation-gated. The
+        "Type D to confirm" prompt uses the user's current rank
+        letter (cached on boot from /progress by settings.js). On
+        success the settings window auto-closes; on failure it stays
+        open with an inline error in #reset-xp-error.
+
+        Two states, managed by settings.js:
+          - idle: only #reset-xp-idle is visible.
+          - confirming: only #reset-xp-confirm is visible.
+        The `hidden` attribute on each row is the source of truth.
+      -->
+      <section class="settings__section settings__section--danger">
+        <div class="settings__section-title">Danger zone</div>
+        <div id="reset-xp-idle" class="settings__row">
+          <button id="reset-xp" class="settings__btn" type="button">
+            Reset XP
+          </button>
+          <span class="settings__hint">
+            Wipes sessions and daily quests. Returns to rank E with 0 XP.
+          </span>
+        </div>
+        <div id="reset-xp-confirm" class="settings__row" hidden>
+          <label class="settings__label" for="reset-xp-input">Confirm</label>
+          <input
+            id="reset-xp-input"
+            class="settings__text-input settings__text-input--narrow"
+            type="text"
+            maxlength="1"
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <button
+            id="reset-xp-confirm-btn"
+            class="settings__btn settings__btn--danger"
+            type="button"
+            disabled
+          >
+            Type <span id="reset-xp-confirm-letter">?</span> to confirm
+          </button>
+        </div>
+        <div id="reset-xp-error" class="settings__error" hidden></div>
+      </section>
+
       <section class="settings__row settings__row--buttons">
         <button id="reset-pos" class="settings__btn" type="button">
           Reset Position

@@ -136,6 +136,31 @@ def create_app(*, db_conn=None, tracker: Optional[SessionTracker] = None) -> Fla
             return jsonify({"error": "no database configured"}), 503
         return jsonify(xp.build_progress(conn).to_json())
 
+    # POST /progress/reset — M3.6 destructive inverse of GET /progress.
+    # Wipes sessions + daily_quests in one transaction-free pair of
+    # DELETEs, after flushing any open session row so its duration is
+    # captured before deletion. Returns {"ok": true} on success.
+    #
+    # Uses POST (not GET) because it has side effects. The rest of the
+    # API is GET-only because the rest of the API is read-only. A
+    # future /xp/reset-on-confirmation-via-typing endpoint (if any)
+    # would also be POST.
+    #
+    # The corresponding main-process handler in src/main/ipc.js
+    # resets its in-process RankTracker + QuestTracker AFTER a
+    # successful 200 here. If this endpoint returns 503 (e.g. db_conn
+    # is None — defensive only, shouldn't happen in production), the
+    # main-side trackers are NOT reset and the user's UI stays in
+    # sync with the (unwiped) DB.
+    @app.post("/progress/reset")
+    def progress_reset():
+        conn = app.config.get("db_conn")
+        tracker = app.config.get("tracker")
+        if conn is None or tracker is None:
+            return jsonify({"error": "no database configured"}), 503
+        xp.reset_xp(conn, tracker)
+        return jsonify({"ok": True})
+
     # /quests returns today's daily-quests snapshot. M3.4. The
     # renderer polls this on the same 5s cadence as /state
     # (piggybacked in pet.js:148). Three things happen on every

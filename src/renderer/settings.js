@@ -7,13 +7,18 @@
  *   - Wraps everything in an async IIFE so we can `await` the
  *     initial settings.get() read.
  *
- * Three controls:
+ * Four controls:
  *   1. Opacity slider — input event fires for every value change while
  *      the user drags. We update settings on every event (cheap, and
  *      the user expects immediate visual feedback on the pet).
  *   2. Reset Position button — calls hunter.window.resetPos().
  *   3. Close button — calls window.close(); the BrowserWindow's close
  *      handler in main hides the window instead of quitting.
+ *   4. M3.6 Reset XP — two-state flow in the "Danger zone" section.
+ *      User clicks Reset XP → must type their current rank letter to
+ *      enable the destructive button. Calls hunter.progress.reset()
+ *      on confirm; auto-closes the window on success, shows inline
+ *      error on failure.
  */
 
 (async () => {
@@ -41,10 +46,20 @@
   const $distractorInput = document.getElementById('distractor-input');
   const $distractorAdd = document.getElementById('distractor-add');
   const $distractorChips = document.getElementById('distractor-chips');
+  // M3.6: Reset XP block — idle button + confirming row + error line.
+  const $resetXp = document.getElementById('reset-xp');
+  const $resetXpIdle = document.getElementById('reset-xp-idle');
+  const $resetXpConfirm = document.getElementById('reset-xp-confirm');
+  const $resetXpInput = document.getElementById('reset-xp-input');
+  const $resetXpConfirmBtn = document.getElementById('reset-xp-confirm-btn');
+  const $resetXpConfirmLetter = document.getElementById('reset-xp-confirm-letter');
+  const $resetXpError = document.getElementById('reset-xp-error');
 
   if (!$opacity || !$opacityValue || !$pollInterval || !$pollIntervalValue || !$resetPos || !$close ||
       !$codingInput || !$codingAdd || !$codingChips ||
-      !$distractorInput || !$distractorAdd || !$distractorChips) {
+      !$distractorInput || !$distractorAdd || !$distractorChips ||
+      !$resetXp || !$resetXpIdle || !$resetXpConfirm ||
+      !$resetXpInput || !$resetXpConfirmBtn || !$resetXpConfirmLetter || !$resetXpError) {
     console.error('[settings] required DOM elements not found');
     return;
   }
@@ -58,6 +73,33 @@
   let userIsDragging = false;
 
   // ---------------------------------------------------------------- boot
+
+  // M3.6: cache the user's current rank letter on boot. Used by the
+  // "type your rank to confirm" prompt for Reset XP. Cached for the
+  // lifetime of the popover (rank rarely changes mid-session). If
+  // /progress is offline, fall back to 'E' (the user can type 'E'
+  // and proceed; the request will fail or succeed on its own merits).
+  //
+  // Same defensive lookup as pet.js:renderXpBar — ranks[rankIndex].name
+  // is the canonical source, with snapshot.rank and a hardcoded 'E' as
+  // fallbacks for partial / offline responses.
+  let currentRankLetter = 'E';
+  try {
+    if (hunter.progress && typeof hunter.progress.get === 'function') {
+      const progress = await hunter.progress.get();
+      let rankIndex = typeof progress.rankIndex === 'number' ? progress.rankIndex : 0;
+      if (!Number.isInteger(rankIndex) || rankIndex < 0 || rankIndex > 5) rankIndex = 0;
+      currentRankLetter = (Array.isArray(progress.ranks) && progress.ranks[rankIndex] && progress.ranks[rankIndex].name)
+        || progress.rank
+        || 'E';
+    }
+  } catch (err) {
+    // Python offline or bridge missing — keep the 'E' fallback.
+    // The reset request itself is a handle/invoke that will report
+    // its own error if python is actually down, so the user gets a
+    // clear "python-not-ready" message instead of a silent success.
+    console.warn('[settings] could not cache rank for reset prompt:', err && err.message);
+  }
 
   // Read current settings and populate the slider. window.hunter.settings.get()
   // returns the full DEFAULT_SETTINGS-merged object (see settings-store.js).
@@ -279,6 +321,104 @@
     // which calls event.preventDefault() + win.hide(). So this is a
     // soft dismiss, not a quit.
     window.close();
+  });
+
+  // ---------------------------------------------------------------- Reset XP (M3.6)
+
+  /**
+   * Two-state machine for the Reset XP block:
+   *   - confirming=false → #reset-xp-idle is visible, #reset-xp-confirm
+   *     is hidden. The user can click "Reset XP" to enter confirming.
+   *   - confirming=true  → #reset-xp-confirm is visible, the text input
+   *     is focused, the user must type the rank letter. #reset-xp-idle
+   *     is hidden.
+   *
+   * The `hidden` attribute on each row is the source of truth — JS
+   * just sets/unsets it. Same pattern as M3.4's quest HUD.
+   *
+   * Why two states instead of one confirmation dialog: the "type your
+   * rank" prompt IS the deterrent. An additional click would add state
+   * without adding safety. GitHub's "type the repo name" UX is
+   * always-visible in the danger zone; we mirror that.
+   */
+  let confirming = false;
+
+  function setConfirming(next) {
+    confirming = next;
+    $resetXpIdle.hidden = confirming;
+    $resetXpConfirm.hidden = !confirming;
+    $resetXpError.hidden = true;
+    $resetXpError.textContent = '';
+    if (confirming) {
+      // Pre-fill the placeholder letter in the button label so the
+      // user knows what to type without having to read a separate
+      // instruction. The input itself is empty — they must still
+      // type it themselves.
+      $resetXpConfirmLetter.textContent = currentRankLetter;
+      $resetXpInput.value = '';
+      $resetXpConfirmBtn.disabled = true;
+      // Defer focus so the visible row is in the DOM when the
+      // browser processes the focus call (otherwise the focus can
+      // land on the document body and the input doesn't show its
+      // focus ring).
+      setTimeout(() => $resetXpInput.focus(), 0);
+    }
+  }
+
+  // Click "Reset XP" → enter confirming state.
+  $resetXp.addEventListener('click', () => {
+    setConfirming(true);
+  });
+
+  // Typing in the input → enable the destructive button iff the
+  // typed letter matches the cached current rank. Case-insensitive
+  // (we uppercase both sides). Mirrors the M2.4c "silent no-op on
+  // invalid input" posture: the button stays disabled, no inline
+  // error message. The disabled state IS the signal.
+  $resetXpInput.addEventListener('input', () => {
+    const typed = $resetXpInput.value.trim().toUpperCase();
+    $resetXpConfirmBtn.disabled = typed !== currentRankLetter;
+  });
+
+  // Click the destructive button (only reachable once the input
+  // matches). Disable the button immediately to prevent double-
+  // clicks while the IPC round-trip is in flight, then call
+  // hunter.progress.reset(). On success, close the window so the
+  // user sees the pet with the wiped state. On failure, show the
+  // error inline and re-enable the button so the user can retry
+  // without re-typing the rank letter.
+  $resetXpConfirmBtn.addEventListener('click', async () => {
+    if ($resetXpConfirmBtn.disabled) return;
+    $resetXpConfirmBtn.disabled = true;
+    const originalText = $resetXpConfirmBtn.textContent;
+    $resetXpConfirmBtn.textContent = 'Resetting…';
+    $resetXpError.hidden = true;
+    $resetXpError.textContent = '';
+    let result;
+    try {
+      result = await hunter.progress.reset();
+    } catch (err) {
+      // hunter.progress.reset() never rejects per its preload
+      // contract (M2.4a offline-fallback posture), but be
+      // defensive — a future regression shouldn't leave the user
+      // staring at "Resetting…" forever.
+      result = { ok: false, error: (err && err.message) ? err.message : 'unknown' };
+    }
+    if (result && result.ok === true) {
+      // Close the window so the user sees the pet with the wiped
+      // state. The pet's next /progress poll (5s) will read the
+      // empty sessions table and the XP bar will snap to 0 / 0
+      // at rank E. No need to force a poll from here.
+      window.close();
+      return;
+    }
+    // Failure path: stay open, show the error, re-enable the
+    // button. The text input is preserved so the user can
+    // click again without re-typing.
+    $resetXpConfirmBtn.textContent = originalText;
+    $resetXpConfirmBtn.disabled = false;
+    $resetXpError.textContent = `Reset failed: ${result && result.error ? result.error : 'unknown'}`;
+    $resetXpError.hidden = false;
   });
 
   // Esc also dismisses. The document is the right listener target

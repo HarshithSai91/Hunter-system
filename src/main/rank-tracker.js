@@ -120,6 +120,27 @@ class RankTracker {
       at: typeof snapshot.at === 'string' ? snapshot.at : new Date().toISOString(),
     };
   }
+
+  /**
+   * Re-seed the tracker on the next observation. Used by the
+   * M3.6 Reset XP flow after a successful wipe.
+   *
+   * Why: today's tracker state is no longer accurate — the DB
+   * has been wiped and the user is at rank E. Without reset(),
+   * the next /progress poll would see newIndex=0 vs an old
+   * _lastRankIndex of (say) 1, which is a downgrade, and the
+   * existing code at lines 102-107 would silently swallow it
+   * (the correct behavior — downgrades are silent per the M3.3
+   * plan). The bar would still update on the next render. So
+   * this is symmetry/insurance rather than a correctness fix
+   * today. We call it anyway so the in-process state matches
+   * the wiped DB exactly.
+   *
+   * Idempotent.
+   */
+  reset() {
+    this._lastRankIndex = -1;
+  }
 }
 
 module.exports = { RankTracker };
