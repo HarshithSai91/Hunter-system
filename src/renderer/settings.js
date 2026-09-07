@@ -54,12 +54,16 @@
   const $resetXpConfirmBtn = document.getElementById('reset-xp-confirm-btn');
   const $resetXpConfirmLetter = document.getElementById('reset-xp-confirm-letter');
   const $resetXpError = document.getElementById('reset-xp-error');
+  // v4: focus timer settings — default minutes input + grant-XP checkbox.
+  const $timerDefault = document.getElementById('timer-default');
+  const $timerGrantXp = document.getElementById('timer-grant-xp');
 
   if (!$opacity || !$opacityValue || !$pollInterval || !$pollIntervalValue || !$resetPos || !$close ||
       !$codingInput || !$codingAdd || !$codingChips ||
       !$distractorInput || !$distractorAdd || !$distractorChips ||
       !$resetXp || !$resetXpIdle || !$resetXpConfirm ||
-      !$resetXpInput || !$resetXpConfirmBtn || !$resetXpConfirmLetter || !$resetXpError) {
+      !$resetXpInput || !$resetXpConfirmBtn || !$resetXpConfirmLetter || !$resetXpError ||
+      !$timerDefault || !$timerGrantXp) {
     console.error('[settings] required DOM elements not found');
     return;
   }
@@ -114,6 +118,12 @@
     const pollSec = Math.max(1, Math.min(30, Math.round((settings.monitoring?.pollIntervalMs ?? 5000) / 1000)));
     $pollInterval.value = String(pollSec);
     $pollIntervalValue.textContent = `${pollSec}s`;
+    // v4: focus-timer knobs. defaultMinutes is 1..480; clamp on read
+    // in case the stored value is out of range (e.g. legacy file).
+    // grantXp is a boolean with default true.
+    const defMin = Math.max(1, Math.min(480, Math.round(settings.timer?.defaultMinutes ?? 25)));
+    $timerDefault.value = String(defMin);
+    $timerGrantXp.checked = settings.timer?.grantXp !== false;
   } catch (err) {
     console.error('[settings] failed to read initial settings:', err);
     // Continue with the default 100% rather than blocking the UI.
@@ -157,6 +167,32 @@
     $pollIntervalValue.textContent = `${seconds}s`;
     hunter.settings.update({ monitoring: { pollIntervalMs: seconds * 1000 } })
       .catch((err) => console.error('[settings] poll-interval update failed:', err));
+  });
+
+  // ---------------------------------------------------------------- v4 focus timer
+
+  /**
+   * Default minutes input. We use 'change' (fires on blur/Enter) rather
+   * than 'input' (fires per keystroke) so the user can type freely
+   * without spamming IPC writes — settings writes go through
+   * JSON.stringify + atomic-rename on the main side, which is cheap
+   * but unnecessary on every keystroke. The pet renderer reads the
+   * final value via the SETTINGS_CHANGED broadcast.
+   */
+  $timerDefault.addEventListener('change', () => {
+    const minutes = Math.max(1, Math.min(480, Math.round(Number($timerDefault.value) || 25)));
+    $timerDefault.value = String(minutes);
+    hunter.settings.update({ timer: { defaultMinutes: minutes } })
+      .catch((err) => console.error('[settings] timer.defaultMinutes update failed:', err));
+  });
+
+  /**
+   * Grant XP checkbox. 'change' fires on click + on space/enter
+   * (the input is focusable). One IPC write per toggle.
+   */
+  $timerGrantXp.addEventListener('change', () => {
+    hunter.settings.update({ timer: { grantXp: $timerGrantXp.checked } })
+      .catch((err) => console.error('[settings] timer.grantXp update failed:', err));
   });
 
   // ---------------------------------------------------------------- per-app override lists (M2.4c)

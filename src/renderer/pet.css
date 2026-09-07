@@ -147,149 +147,6 @@ body:active {
   pointer-events: none;
 }
 
-/*
- * Daily-quests HUD (M3.4).
- *
- * The pet window is 220x220 and the visible sprite fills most of it.
- * The HUD is a small panel anchored to the bottom of the window — it
- * doesn't replace the sprite, it sits ON TOP of the bottom edge so
- * the sprite is still visible above it. Hidden by default; toggled
- * from the right-click menu.
- *
- * Same translucent macOS-y look as the context menu (rgba fallback +
- * -webkit-backdrop-filter blur). `pointer-events: auto` on the panel
- * so a future "Close" button is clickable, but the underlying pet
- * sprite stays `pointer-events: none` so drag still works on it.
- *
- * Layout:
- *   .quest-hud           — outer panel, positioned at bottom of window
- *   .quest-hud__header   — title + "today" minutes summary
- *   .quest-hud__list     — <ul> of quest rows
- *   .quest-hud__row      — one quest (title, progress, reward)
- *   .quest-hud__row--done— modifier: completed (strikethrough + check)
- *   .quest-hud__empty    — "Backend offline" placeholder
- */
-.quest-hud {
-  position: absolute;
-  /* Anchor to the bottom of the 220x220 window with a small inset
-     so the panel doesn't look glued to the edge. left/right give
-     it horizontal padding inside the window. */
-  bottom: 6px;
-  left: 6px;
-  right: 6px;
-  max-height: 130px;
-  overflow: hidden;
-  z-index: 900;
-  /* Same translucent + macOS-blur treatment as the context menu. */
-  background: rgba(245, 245, 245, 0.92);
-  -webkit-backdrop-filter: var(--macos-blur, blur(20px));
-  backdrop-filter: var(--macos-blur, blur(20px));
-  border: 1px solid rgba(0, 0, 0, 0.15);
-  border-radius: 6px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text",
-               "Helvetica Neue", sans-serif;
-  font-size: 11px;
-  color: #1d1d1f;
-  user-select: none;
-  -webkit-user-select: none;
-  cursor: default;
-  /* Let the user click items inside the HUD if we add buttons later.
-     The pet sprite below stays pointer-events: none, so the pet is
-     still draggable from anywhere outside the HUD. */
-  pointer-events: auto;
-}
-
-.quest-hud[hidden] {
-  display: none;
-}
-
-.quest-hud__header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: 4px 8px 2px 8px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
-}
-
-.quest-hud__title {
-  font-weight: 600;
-  font-size: 11px;
-  color: #1d1d1f;
-}
-
-.quest-hud__today {
-  font-size: 10px;
-  color: rgba(29, 29, 31, 0.6);
-}
-
-.quest-hud__list {
-  list-style: none;
-  margin: 0;
-  padding: 2px 0;
-  /* Clamp to 3 visible rows. The 4th+ scroll within the panel. */
-  max-height: 96px;
-  overflow-y: auto;
-}
-
-.quest-hud__row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  font-size: 11px;
-  line-height: 1.3;
-}
-
-.quest-hud__row--done .quest-hud__name {
-  text-decoration: line-through;
-  color: rgba(29, 29, 31, 0.45);
-}
-
-.quest-hud__check {
-  /* Fixed-width checkmark column so all rows align. */
-  width: 12px;
-  flex-shrink: 0;
-  text-align: center;
-  color: #2a78ff;
-  font-weight: 600;
-}
-
-.quest-hud__name {
-  flex: 1 1 auto;
-  /* Truncate long quest titles rather than wrap. The starter set
-     has short titles ("Focus 1 hour") so this rarely matters, but
-     a future user-editable quest system might need it. */
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.quest-hud__progress {
-  flex-shrink: 0;
-  font-size: 10px;
-  color: rgba(29, 29, 31, 0.6);
-  font-variant-numeric: tabular-nums;
-}
-
-.quest-hud__reward {
-  flex-shrink: 0;
-  font-size: 10px;
-  font-weight: 600;
-  /* A warm gold-ish accent so the reward stands out from the dim
-     progress text. Tied to the existing "rank-up" placeholder
-     asset's framing in solo-leveling-style UIs. */
-  color: #c08000;
-  font-variant-numeric: tabular-nums;
-}
-
-.quest-hud__empty {
-  padding: 8px;
-  text-align: center;
-  font-size: 10px;
-  color: rgba(29, 29, 31, 0.55);
-  font-style: italic;
-}
 
 /*
  * M3.5: persistent XP / rank-bar HUD.
@@ -383,22 +240,59 @@ body:active {
 .xp-bar[data-rank="S"] { --rank-fg: #e4a3ff; }
 
 /*
- * M3.5: XP details panel. Mirrors .quest-hud shape (translucent,
- * hidden by default, right-click toggled). Anchored to top of the
- * window because the persistent XP bar is at top — the detail
- * panel sits just below it when open. This is the only case where
- * TWO persistent / semi-persistent panels can be on screen at
- * once (bar + detail + quest HUD). Each claims its own spatial
- * band, no overlap.
+ * v4 focus timer.
+ *
+ * Three surfaces, all using the same translucent + macOS-blur recipe
+ * as .quest-hud and .xp-bar so the family looks consistent:
+ *
+ *   .timer-setup   — shown when the user picks "Start Timer…" from
+ *                    the right-click menu. Title + 4 preset chips +
+ *                    free-form minutes input + Start button.
+ *
+ *   .timer-panel   — shown while a timer is RUNNING. Label + mm:ss
+ *                    countdown + Stop button. Anchored to the top
+ *                    of the 220x220 window (overlaying the persistent
+ *                    XP bar while the timer is going).
+ *
+ *   .timer-done    — shown for ~3s after a timer completes. Title +
+ *                    context-aware body ("+25 XP" or "(backend
+ *                    offline — XP grant skipped)"). Same position
+ *                    as .timer-panel so the swap is visually clean.
+ *
+ * Layout:
+ *   .timer-setup         — outer panel, anchored to the top
+ *   .timer-setup__title  — "Focus Timer" header
+ *   .timer-setup__chips  — flex row of 4 preset buttons
+ *   .timer-chip          — individual preset (5/15/25/45 min)
+ *   .timer-setup__custom — number input + Start button row
+ *   .timer-setup__input  — <input type="number">
+ *
+ *   .timer-panel         — outer panel, anchored to the top
+ *   .timer-panel__row    — flex row (label+time / stop button)
+ *   .timer-panel__label  — "Focus" caption
+ *   .timer-panel__time   — mm:ss countdown
+ *   .timer-panel__btn    — Stop / Start button
+ *
+ *   .timer-done          — outer panel (same position as .timer-panel)
+ *   .timer-done__title   — "Timer done"
+ *   .timer-done__body    — context-aware message
+ *
+ * z-index ladder: xp-bar 850, xp-detail 870, timer-* 880, quest-hud
+ * 900, ctx-menu 1000. The timer overlays the XP bar while running —
+ * it's the more time-sensitive piece of UI.
+ *
+ * `pointer-events: auto` on each panel so the buttons are clickable;
+ * the pet sprite below stays `pointer-events: none` so drag still
+ * works from anywhere outside the timer UI.
  */
-.xp-detail {
+.timer-panel,
+.timer-setup,
+.timer-done {
   position: absolute;
-  top: 26px;        /* sits below the 12px XP bar + 6px top inset */
+  top: 6px;
   left: 6px;
   right: 6px;
-  max-height: 130px;
-  overflow: hidden;
-  z-index: 870;     /* below ctx-menu (1000), above xp-bar (850) */
+  z-index: 880;
   background: rgba(245, 245, 245, 0.92);
   -webkit-backdrop-filter: var(--macos-blur, blur(20px));
   backdrop-filter: var(--macos-blur, blur(20px));
@@ -407,59 +301,239 @@ body:active {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text",
                "Helvetica Neue", sans-serif;
-  font-size: 10px;
+  font-size: 11px;
   color: #1d1d1f;
   user-select: none;
   -webkit-user-select: none;
   cursor: default;
   pointer-events: auto;
 }
-.xp-detail[hidden] { display: none; }
-.xp-detail__header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: 4px 8px 2px 8px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+
+.timer-panel[hidden],
+.timer-setup[hidden],
+.timer-done[hidden] {
+  display: none;
 }
-.xp-detail__title { font-weight: 600; font-size: 10px; }
-.xp-detail__next {
-  font-size: 9px;
-  color: rgba(29, 29, 31, 0.6);
-  font-variant-numeric: tabular-nums;
+
+/* ----- .timer-panel (running state) ----------------------------- */
+
+.timer-panel {
+  /* Compact — the pet window is 220x220, the persistent XP bar
+     already eats 12px from the top, the timer panel sits over
+     it for the duration of the focus block. Two short rows. */
+  padding: 4px 6px 5px 6px;
 }
-.xp-detail__tiers {
-  list-style: none;
-  margin: 0;
-  padding: 2px 0;
-  max-height: 96px;
-  overflow-y: auto;
-}
-.xp-detail__tier {
+
+.timer-panel__row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
-  padding: 2px 8px;
+}
+
+.timer-panel__row + .timer-panel__row {
+  margin-top: 4px;
+}
+
+.timer-panel__label {
   font-size: 10px;
-}
-.xp-detail__tier--current { font-weight: 700; }
-.xp-detail__tier--cleared .xp-detail__name { color: rgba(29, 29, 31, 0.45); }
-.xp-detail__tier-letter {
-  flex: 0 0 14px;
-  text-align: center;
-  font-weight: 700;
-}
-.xp-detail__tier-name { flex: 1 1 auto; }
-.xp-detail__tier-threshold {
-  flex: 0 0 auto;
-  font-size: 9px;
   color: rgba(29, 29, 31, 0.6);
-  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
-.xp-detail__empty {
-  padding: 8px;
-  text-align: center;
+
+.timer-panel__time {
+  font-size: 16px;
+  font-weight: 700;
+  /* Tabular-nums so the digits don't shift width as 24:59 -> 25:00. */
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: #1d1d1f;
+}
+
+.timer-panel__btn {
+  flex: 1 1 auto;
+  padding: 3px 8px;
   font-size: 10px;
+  font-weight: 600;
+  color: #1d1d1f;
+  background: rgba(255, 255, 255, 0.6);
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: inherit;
+  /* Slight active feedback — feels more like a real button. */
+  transition: background 100ms ease;
+}
+
+.timer-panel__btn:hover {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.timer-panel__btn:active {
+  background: rgba(0, 0, 0, 0.08);
+}
+
+/* ----- .timer-setup (choosing a duration) ------------------------ */
+
+.timer-setup {
+  padding: 6px 6px 6px 6px;
+}
+
+.timer-setup__title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 5px;
+}
+
+.timer-setup__title {
+  font-weight: 600;
+  font-size: 10px;
+  color: rgba(29, 29, 31, 0.6);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  /* Pushes the title to the left, leaving room for the × on the
+     right. We no longer center because the row is now a flex
+     row, not a single line. */
+  text-align: left;
+}
+
+/* The × close button. Sits at the top-right of the panel so
+   the user always has an explicit dismiss affordance, regardless
+   of whether they can remember the Escape shortcut. */
+.timer-setup__close {
+  width: 16px;
+  height: 16px;
+  line-height: 1;
+  font-size: 14px;
+  font-weight: 600;
   color: rgba(29, 29, 31, 0.55);
-  font-style: italic;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  font-family: inherit;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* Match the chip focus ring style so a keyboard user can see
+     the close button has focus. */
+  outline: none;
+}
+
+.timer-setup__close:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: rgba(29, 29, 31, 0.85);
+}
+
+.timer-setup__close:focus-visible {
+  box-shadow: 0 0 0 2px #2a78ff;
+}
+
+.timer-setup__chips {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 5px;
+}
+
+.timer-chip {
+  flex: 1 1 0;
+  padding: 4px 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #1d1d1f;
+  background: rgba(255, 255, 255, 0.6);
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+
+.timer-chip:hover {
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(0, 0, 0, 0.2);
+}
+
+.timer-chip:active {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+/* The chip the user has selected (highlighted while the panel is
+   open). Set by pet.js on chip click. */
+.timer-chip--active {
+  background: #2a78ff;
+  color: #ffffff;
+  border-color: #2a78ff;
+}
+
+.timer-chip--active:hover {
+  background: #2a78ff;
+}
+
+.timer-setup__custom {
+  display: flex;
+  gap: 4px;
+}
+
+.timer-setup__input {
+  flex: 1 1 auto;
+  width: 100%;
+  /* Override the default <input> UA look so the number field
+     matches the chips: 1px border, no spinner (small window
+     has no room for it). */
+  padding: 3px 6px;
+  font-size: 11px;
+  font-family: inherit;
+  color: #1d1d1f;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  border-radius: 4px;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+  /* Hide the native spinner buttons — they crowd the field. */
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.timer-setup__input::-webkit-outer-spin-button,
+.timer-setup__input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.timer-setup__input:focus {
+  border-color: #2a78ff;
+  background: #ffffff;
+}
+
+/* ----- .timer-done (3s celebration) ----------------------------- */
+
+.timer-done {
+  padding: 8px 10px;
+  text-align: center;
+}
+
+.timer-done__title {
+  font-weight: 700;
+  font-size: 12px;
+  color: #1d1d1f;
+  margin-bottom: 2px;
+}
+
+.timer-done__body {
+  font-size: 10px;
+  color: rgba(29, 29, 31, 0.7);
+  font-weight: 600;
+}
+
+/* Variant for "backend offline" — the user still got the
+   celebration, but the persistent reward was skipped. */
+.timer-done--offline .timer-done__body {
+  color: rgba(180, 60, 30, 0.85);
 }

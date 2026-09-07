@@ -230,6 +230,7 @@ The local Flask backend exposes endpoints used by the Electron application.
 | `GET /sessions` | Recorded session information |
 | `GET /progress` | XP and rank progression      |
 | `GET /quests`   | Current daily quests         |
+| `POST /timer/complete` | Grant +25 XP for a completed focus block; returns the fresh `/progress` snapshot |
 
 These endpoints are intended for local application communication.
 
@@ -420,8 +421,8 @@ The current implementation focuses on the core productivity loop:
 * Daily quests
 * Rank-up event detection
 * Quest completion event detection
-
-The application is currently **macOS-focused** due to its use of macOS-specific activity APIs.
+* Focus timer (user-declared focus blocks with +25 XP reward on completion)
+* Popover windows for daily quests and XP rank progression (separate frameless windows, like Settings)
 
 ---
 

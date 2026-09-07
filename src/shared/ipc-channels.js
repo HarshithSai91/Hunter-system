@@ -28,6 +28,15 @@ const IPC = {
   WINDOW_QUIT:      'window:quit',       // context menu -> Quit
   WINDOW_OPEN_SETTINGS: 'window:open-settings',
 
+  // v4 popovers: daily-quests and XP rank-progression as
+  // separate frameless windows (mirrors the Settings window's
+  // popover pattern). Lazy-instantiated by main, single-instance
+  // for the life of the app. Context-menu items "Show Quests"
+  // and "Show XP Details" fire these instead of toggling in-pet
+  // overlays.
+  WINDOW_OPEN_QUESTS: 'window:open-quests',
+  WINDOW_OPEN_XP:     'window:open-xp',
+
   // Expression / animation (renderer-internal for v1, but the channel exists
   // so main can request a state change later without refactoring)
   EXPRESSION_SET:   'expression:set',
@@ -87,6 +96,43 @@ const IPC = {
   // 'http-error', etc.). The python-side 503 path (db_conn is
   // None) becomes 'http-error' here.
   PROGRESS_RESET:   'progress:reset',
+
+  // v4 Focus timer (user-declared focus blocks). The timer state
+  // lives entirely in main (a Node setInterval — never throttled by
+  // Chromium in the unfocused pet window). The renderer is a thin
+  // display layer that asks for the current state and listens for
+  // tick/done broadcasts.
+  //
+  // TIMER_GET — renderer pulls the current state. Used on
+  //   renderer reload to resync without a fresh start.
+  //
+  // TIMER_START — args: { durationMinutes }. The handler clamps
+  //   to 1..480 and replaces any in-flight timer (last write wins).
+  //
+  // TIMER_STOP — user cancels. The interval is cleared, no XP is
+  //   granted, the broadcast fires once with the final remainingMs.
+  //
+  // TIMER_TICK — main → renderer broadcast at 1Hz while a timer
+  //   is running. Payload: { durationMs, remainingMs, startedAt }.
+  //   The renderer never computes time itself — it only renders
+  //   whatever the tracker just said, so a renderer pause/reload
+  //   resyncs via TIMER_GET.
+  //
+  // TIMER_DONE — main → renderer one-shot broadcast when the
+  //   countdown reaches 0. Payload: { durationMinutes,
+  //   xpGranted, offline }. The IPC handler also fires
+  //   EXPRESSION_SET('happy') at the same moment so the pet
+  //   plays the existing transient mechanism.
+  //
+  // Contract: TIMER_GET / TIMER_START / TIMER_STOP never throw.
+  // On python-side grant failure (xpGranted=false) the timer
+  // still completes locally — the user always gets the
+  // celebration; only the persistent reward is skipped.
+  TIMER_GET:        'timer:get',
+  TIMER_START:      'timer:start',
+  TIMER_STOP:       'timer:stop',
+  TIMER_TICK:       'timer:tick',
+  TIMER_DONE:       'timer:done',
 };
 
 module.exports = IPC;

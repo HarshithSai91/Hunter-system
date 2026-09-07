@@ -49,6 +49,17 @@ const DEFAULT_SETTINGS = {
     distractorBundleIds: [],
   },
   // Future: xp, level, rank, quests, etc. live here in v3.
+  //
+  // v4 focus timer knobs. The pet renderer's #timer-setup panel
+  // highlights the chip that matches defaultMinutes; grantXp=false
+  // makes the user get the celebration but skip the +25 XP grant
+  // (some users may want pure-pomodoro without the gamification
+  // side). Both default-on; v1 users see no change unless they
+  // tweak.
+  timer: {
+    defaultMinutes: 25, // matches the 25m Pomodoro chip; user can change
+    grantXp: true,      // false = no XP, still plays the celebration
+  },
 };
 
 /**

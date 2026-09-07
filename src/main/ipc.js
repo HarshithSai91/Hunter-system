@@ -23,6 +23,7 @@ const {
 const { classifyError } = require('./offline-detector.js');
 const { RankTracker } = require('./rank-tracker.js');
 const { QuestTracker } = require('./quest-tracker.js');
+const { TimerTracker } = require('./timer-tracker.js');
 
 // M3.3: rank-up detection cadence lives in main, not the renderer.
 // Chromium throttles (or pauses) setInterval timers in windows that
@@ -45,6 +46,13 @@ const PROGRESS_POLL_INTERVAL_MS = 30_000;
  *        settings. Returns the same SettingsWindow instance on subsequent
  *        calls. The settings window is not constructed at app startup —
  *        we don't pay its cost until the user actually clicks "Settings".
+ * @param {() => import('./quests-window').QuestsWindow} [ctx.getQuestsWindow]
+ *        v4: same lazy-factory pattern for the daily-quests popover.
+ *        Optional in the signature so tests can omit it; the IPC
+ *        handler below treats it as a no-op when undefined.
+ * @param {() => import('./xp-window').XpWindow} [ctx.getXpWindow]
+ *        v4: same lazy-factory pattern for the XP rank-progression
+ *        popover. Optional.
  * @param {string} ctx.assetsRoot  absolute path to the assets/expressions folder
  * @param {() => void} ctx.quitApp
  * @param {import('./python-status').PythonStatus} ctx.pythonStatus
@@ -53,7 +61,16 @@ const PROGRESS_POLL_INTERVAL_MS = 30_000;
  *        reached 'ready', .getClient() throws PythonNotReadyError — we
  *        log and re-throw so the renderer sees a meaningful error.
  */
-function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, assetsRoot, quitApp, pythonStatus }) {
+function registerIpcHandlers({
+  settingsStore,
+  petWindow,
+  getSettingsWindow,
+  getQuestsWindow,
+  getXpWindow,
+  assetsRoot,
+  quitApp,
+  pythonStatus,
+}) {
   // Load expressions once at startup and cache. The renderer will fetch
   // this bundle over IPC. We resolve the path relative to the project
   // root unless an absolute path was passed in.
@@ -123,6 +140,22 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
     // just refocuses. So this handler is safe to spam.
     if (typeof getSettingsWindow === 'function') {
       getSettingsWindow().open();
+    }
+  });
+
+  // v4: popover windows for daily quests and XP rank progression.
+  // Same lazy + idempotent pattern as settings above. The
+  // factories are optional so a test that doesn't construct these
+  // windows won't crash.
+  ipcMain.on(IPC.WINDOW_OPEN_QUESTS, () => {
+    if (typeof getQuestsWindow === 'function') {
+      getQuestsWindow().open();
+    }
+  });
+
+  ipcMain.on(IPC.WINDOW_OPEN_XP, () => {
+    if (typeof getXpWindow === 'function') {
+      getXpWindow().open();
     }
   });
 
@@ -406,6 +439,173 @@ function registerIpcHandlers({ settingsStore, petWindow, getSettingsWindow, asse
       broadcastExpression('quest-complete');
     }
     return result;
+  });
+
+  // ------------------------------------------------------ v4 focus timer
+  // The timer state lives entirely in main (TimerTracker is a plain
+  // Node setInterval — never throttled by Chromium, unlike a renderer
+  // setInterval in the unfocused pet window). The renderer is a thin
+  // display layer: it asks for the current state and listens for
+  // tick/done broadcasts. The tracker is process-local; a quit/restart
+  // loses the in-flight countdown (per the v4 plan: no cross-restart
+  // persistence).
+  //
+  // XP grant on completion: when the countdown hits 0, we call
+  // POST /timer/complete on the python side which inserts a flat
+  // +25 XP event (and returns the updated /progress payload so we
+  // can broadcast a fresh snapshot immediately). If python is
+  // offline, the timer still completes locally — the user gets the
+  // celebration, the persistent reward is silently skipped, the
+  // next /progress poll will catch up when python is back.
+  const timerTracker = new TimerTracker({
+    onTick: (payload) => {
+      // 1Hz broadcast to every renderer. The pet renderer is the
+      // only subscriber today, but settings-window could subscribe
+      // later to show a live timer there too.
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (win && !win.isDestroyed() && win.webContents) {
+          win.webContents.send(IPC.TIMER_TICK, payload);
+        }
+      }
+    },
+    onDone: (payload) => {
+      // Fire-and-forget XP grant. The handler in python is the
+      // authoritative side; we just log + decide whether to
+      // claim xpGranted=true in the TIMER_DONE broadcast.
+      // The synchronous part runs first so the renderer gets the
+      // 'happy' expression instantly even if python is slow.
+      broadcastExpression('happy');
+
+      const grantXpEnabled = (() => {
+        try {
+          return settingsStore.read().timer?.grantXp !== false;
+        } catch (_err) {
+          return true; // default-on; the read path has its own error handling
+        }
+      })();
+
+      (async () => {
+        let xpGranted = false;
+        let offline = false;
+        if (!grantXpEnabled) {
+          // User opted out of XP grants. Still fire the
+          // celebration (the user finished a focus block!) but
+          // skip the backend round-trip.
+          xpGranted = false;
+        } else {
+          let client;
+          try {
+            client = pythonStatus.getClient();
+          } catch (err) {
+            const reason = classifyError(err);
+            console.warn(`[main] timer:done xp grant skipped (${reason})`);
+            offline = true;
+            xpGranted = false;
+          }
+          if (client) {
+            try {
+              const progress = await client.postJson('/timer/complete', { durationMinutes: payload.durationMinutes });
+              xpGranted = true;
+              // Push the fresh snapshot through the rank tracker
+              // so a real rank-up fires the transient — the user
+              // just earned +25 XP, which can push them across
+              // the threshold. Without this call, the next 30s
+              // progress poll would catch it anyway, but a small
+              // extra cost here means a snappier celebration.
+              const transition = rankTracker.observe(progress);
+              if (transition) {
+                console.log(`[main] timer:done rank up: ${transition.from} -> ${transition.to}`);
+                broadcastExpression('rank-up');
+              }
+            } catch (err) {
+              const reason = classifyError(err);
+              console.warn(`[main] timer:done xp grant failed (${reason}):`, err.message);
+              offline = reason === 'python-not-ready' || reason === 'http-error';
+              xpGranted = false;
+            }
+          }
+        }
+        // Fire the one-shot TIMER_DONE broadcast AFTER the
+        // expression change so the renderer can flip to the
+        // 'celebration' UI on top of the happy sprite.
+        const donePayload = {
+          durationMinutes: payload.durationMinutes,
+          xpGranted,
+          offline,
+        };
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (win && !win.isDestroyed() && win.webContents) {
+            win.webContents.send(IPC.TIMER_DONE, donePayload);
+          }
+        }
+        // System notification. Best-effort; if Electron's
+        // Notification API isn't available (e.g. a future Linux
+        // build without libnotify), the absence is silent.
+        try {
+          if (typeof Notification !== 'undefined') {
+            const body = xpGranted
+              ? `+25 XP earned. Great work.`
+              : offline
+                ? `Timer done. (XP grant skipped — backend offline.)`
+                : `Timer done.`;
+            new Notification('Focus timer complete', { body }).show();
+          }
+        } catch (err) {
+          console.warn('[main] notification failed:', err.message);
+        }
+      })();
+    },
+  });
+
+  // TIMER_GET — pull current state. Renderer calls this on init
+  // to resync after a reload without losing the in-flight
+  // countdown. Never throws — a tracker failure becomes a
+  // synthetic { running: false }.
+  ipcMain.handle(IPC.TIMER_GET, async () => {
+    try {
+      return timerTracker.getState();
+    } catch (err) {
+      console.warn('[main] timer:get failed:', err.message);
+      return { running: false, error: 'tracker-failed' };
+    }
+  });
+
+  // TIMER_START — start (or restart) a timer. The handler
+  // returns the new snapshot immediately. The renderer subscribes
+  // to TIMER_TICK to display the countdown; we don't return a
+  // stream.
+  ipcMain.handle(IPC.TIMER_START, async (_event, args) => {
+    const minutes = args && typeof args.durationMinutes === 'number'
+      ? args.durationMinutes
+      : 25; // default 25min if the renderer forgets to pass it
+    try {
+      const snapshot = timerTracker.start(minutes);
+      console.log(`[main] timer:start ${minutes}m (clamped to ${snapshot.durationMs / 60000}m)`);
+      return snapshot;
+    } catch (err) {
+      console.warn('[main] timer:start failed:', err.message);
+      return { running: false, error: 'tracker-failed' };
+    }
+  });
+
+  // TIMER_STOP — user cancels. No XP is granted. Returns
+  // { running: false }.
+  ipcMain.handle(IPC.TIMER_STOP, async () => {
+    try {
+      timerTracker.stop();
+      console.log('[main] timer:stop');
+      return { running: false };
+    } catch (err) {
+      console.warn('[main] timer:stop failed:', err.message);
+      return { running: false, error: 'tracker-failed' };
+    }
+  });
+
+  // Cleanup hook for app quit. The Electron process is dying
+  // anyway, but a stray setInterval could keep the event loop
+  // alive for a few extra ms in dev builds with hot-reload.
+  app.on('will-quit', () => {
+    timerTracker.dispose();
   });
 }
 

@@ -248,23 +248,25 @@
       snapshot = await hunter.quests.get();
     } catch (_err) {
       // Catastrophic IPC failure. Don't spam the console — the
-      // next successful poll will recover. The HUD shows whatever
-      // it last rendered.
+      // next successful poll will recover.
       return;
     }
-    renderQuests(snapshot);
+    // v4: the in-pet #quest-hud is gone; the daily-quests
+    // popover window has its own polling (src/renderer/quests.js).
+    // We still poll here for the QuestTracker side-effect (the
+    // main-process tracker observes /quests responses for
+    // quest-complete events — see src/main/quest-tracker.js).
   }
 
   /**
-   * M3.5: one /progress poll + XP bar/detail render. Mirror of
-   * pollQuestsOnce — same contract (best-effort, never throws,
-   * silent on catastrophic IPC failure), same call sites
-   * (transient branch + normal branch of pollOnce).
+   * v4: one /progress poll + XP bar render. The popover window
+   * (src/renderer/xp.js) does its own polling for the detail view.
    *
-   * The renderers below are pure functions of the snapshot. They
-   * always update the DOM regardless of whether #xp-detail is
-   * currently hidden — opening the detail panel later shows
-   * fresh data without a flash of stale content.
+   * We still poll here because (a) the persistent XP bar lives
+   * on the pet, and (b) the main-process RankTracker observes
+   * /progress responses for rank-up events — both of those
+   * effects happen whether or not the in-pet #xp-detail is
+   * gone.
    */
   async function pollProgressOnce() {
     if (!hunter.progress || typeof hunter.progress.get !== 'function') {
@@ -279,7 +281,6 @@
       return;
     }
     renderXpBar(snapshot);
-    renderXpDetail(snapshot);
   }
 
   /**
@@ -341,60 +342,9 @@
       : 'MAX';
   }
 
-  /**
-   * Render the /progress snapshot into the XP details panel
-   * (the "Show XP Details" right-click item). The panel is
-   * hidden by default; this renderer always updates the DOM
-   * regardless of visibility, same as renderQuests.
-   *
-   * Output: a 6-row <ul> with one row per rank tier. The
-   * current tier is bolded, cleared tiers are dimmed, locked
-   * tiers are plain. The header line shows "Next: D in 1,243
-   * XP" or "MAX rank" at S.
-   */
-  function renderXpDetail(snapshot) {
-    if (!xpDetailEl) return;
-    if (!snapshot || snapshot.offline === true) {
-      // Offline: clear the list, show the "Backend offline"
-      // placeholder. Same shape as the offline quest HUD.
-      xpDetailTiersEl.innerHTML = '';
-      xpDetailNextEl.textContent = '';
-      xpDetailEmptyEl.hidden = false;
-      return;
-    }
-    xpDetailEmptyEl.hidden = true;
-    // Header next-line. At S rank, xpToNext is 0 and there's
-    // no ranks[currentIdx + 1] — show "MAX rank" instead.
-    const xpToNext = Number(snapshot.xpToNext) || 0;
-    const currentIdx = Number(snapshot.rankIndex) || 0;
-    const nextName = (Array.isArray(snapshot.ranks) && snapshot.ranks[currentIdx + 1] && snapshot.ranks[currentIdx + 1].name) || null;
-    xpDetailNextEl.textContent = nextName
-      ? `Next: ${nextName} in ${xpToNext} XP`
-      : 'MAX rank';
-
-    // Build the 6 tier rows. We rebuild the whole list each
-    // poll (mirrors the M3.4 quest HUD pattern at pet.js — 6
-    // rows, sub-ms cost, simpler than diffing). rank letters
-    // are hardcoded A-Z so escaping is paranoia, but it's
-    // consistent with the M3.4 pattern and the cost is one
-    // function call per row.
-    const rows = [];
-    for (const t of (snapshot.ranks || [])) {
-      const isCurrent = t.index === currentIdx;
-      const isCleared = t.index < currentIdx;
-      const classes = ['xp-detail__tier'];
-      if (isCurrent) classes.push('xp-detail__tier--current');
-      if (isCleared) classes.push('xp-detail__tier--cleared');
-      rows.push(
-        '<li class="' + classes.join(' ') + '">' +
-          '<span class="xp-detail__tier-letter">' + escapeHtml(t.name) + '</span>' +
-          '<span class="xp-detail__tier-name">' + (isCurrent ? 'Current' : (isCleared ? 'Cleared' : 'Locked')) + '</span>' +
-          '<span class="xp-detail__tier-threshold">' + t.threshold.toLocaleString() + ' XP</span>' +
-        '</li>'
-      );
-    }
-    xpDetailTiersEl.innerHTML = rows.join('');
-  }
+  // v4: the old renderXpDetail() is gone — the in-pet #xp-detail
+  // panel was removed. The popover window (src/renderer/xp.js) does
+  // the full tier rendering.
 
   /**
    * Start the polling interval. No-op if already running. Called after
@@ -538,142 +488,366 @@
   // regardless of visibility — every /quests poll re-renders the
   // rows, so opening the HUD never shows stale content.
   //
-  // Why a boolean instead of reading the `hidden` attribute: the
-  // attribute is the source of truth for CSS, but reading it on
-  // every render is a DOM call. The boolean is one property read
-  // and matches the existing "cache the only DOM element we touch"
-  // pattern in this file.
-  let hudOpen = false;
+  // v4: the in-window #quest-hud and #xp-detail overlays are gone.
+  // "Show Quests" / "Show XP Details" right-click items now open
+  // dedicated popover windows (src/renderer/quests.html, xp.html).
+  // The pet only keeps the persistent XP bar (#xp-bar), which is
+  // the always-visible 12px strip at the top of the 220x220 window.
+  //
+  // We still need to update the XP bar on every /progress poll —
+  // see renderXpBar() below. The old renderQuests() and
+  // renderXpDetail() are gone because their target DOM is gone.
+  // Polling /quests and /progress continues to fire (the popovers
+  // need the data), so the polling layer is unchanged.
 
-  // Cached references to the HUD's DOM nodes. We grab them once at
-  // boot and reuse — same pattern as the frame element above.
-  const questHudEl = document.getElementById('quest-hud');
-  const questHudListEl = document.getElementById('quest-hud-list');
-  const questHudTodayEl = document.getElementById('quest-hud-today');
-  const questHudEmptyEl = document.getElementById('quest-hud-empty');
-
-  if (!questHudEl || !questHudListEl || !questHudTodayEl || !questHudEmptyEl) {
-    // Non-fatal: log so the user can see in devtools that one of
-    // the HUD nodes is missing. The right-click menu item will
-    // still appear but the toggle will be a no-op. We don't bail
-    // (return;) because the rest of the pet functionality is
-    // independent of the HUD.
-    console.warn('[pet] one or more #quest-hud* elements missing; HUD will be inert');
-  }
-
-  // M3.5: cached references to the persistent XP bar (always visible)
-  // and the XP details panel (right-click toggled). Same boot-time
-  // pattern as the quest HUD above — grab once, reuse on every poll.
+  // Cached references to the persistent XP bar (always visible).
+  // Grab once at boot, reuse on every poll.
   const xpBarEl = document.getElementById('xp-bar');
   const xpBarLetterEl = document.getElementById('xp-bar-letter');
   const xpBarFillEl = document.getElementById('xp-bar-fill');
   const xpBarTextEl = document.getElementById('xp-bar-text');
-  const xpDetailEl = document.getElementById('xp-detail');
-  const xpDetailNextEl = document.getElementById('xp-detail-next');
-  const xpDetailTiersEl = document.getElementById('xp-detail-tiers');
-  const xpDetailEmptyEl = document.getElementById('xp-detail-empty');
 
-  if (!xpBarEl || !xpBarLetterEl || !xpBarFillEl || !xpBarTextEl ||
-      !xpDetailEl || !xpDetailNextEl || !xpDetailTiersEl || !xpDetailEmptyEl) {
-    // Same non-fatal posture as the quest HUD: log, but don't break
-    // the rest of the pet. The "Show XP Details" menu item still
-    // appears, the toggle is just a no-op.
-    console.warn('[pet] one or more #xp-bar*/#xp-detail* elements missing; XP HUD will be inert');
+  if (!xpBarEl || !xpBarLetterEl || !xpBarFillEl || !xpBarTextEl) {
+    // Non-fatal: log so a missing element is visible in devtools.
+    // The XP bar will be inert; the rest of the pet still works.
+    console.warn('[pet] one or more #xp-bar* elements missing; XP bar will be inert');
+  }
+
+  // ---------------------------------------------------------------- v4 focus timer
+  // The renderer is a thin display layer. All timer state (running,
+  // durationMs, remainingMs) lives in the main process's TimerTracker
+  // (src/main/timer-tracker.js). Here we:
+  //   - open the duration-picker panel from the right-click menu
+  //   - send start/stop commands to main via the preload bridge
+  //   - subscribe to TIMER_TICK (1Hz) and update mm:ss
+  //   - subscribe to TIMER_DONE (one-shot) and flash the celebration
+  //
+  // Three DOM surfaces are mutually exclusive: at any moment at
+  // most one of #timer-setup, #timer-panel, #timer-done is visible.
+  // We enforce that with the showOnly() helper below.
+  const timerSetupEl    = document.getElementById('timer-setup');
+  const timerSetupCloseEl = document.getElementById('timer-setup-close');
+  const timerPanelEl    = document.getElementById('timer-panel');
+  const timerPanelTimeEl = document.getElementById('timer-panel-time');
+  const timerPanelStopEl = document.getElementById('timer-panel-stop');
+  const timerDoneEl     = document.getElementById('timer-done');
+  const timerDoneBodyEl = document.getElementById('timer-done-body');
+  const timerCustomInputEl = document.getElementById('timer-custom');
+  const timerCustomGoEl    = document.getElementById('timer-custom-go');
+  const timerChipEls   = timerSetupEl ? timerSetupEl.querySelectorAll('.timer-chip') : [];
+
+  if (!timerSetupEl || !timerPanelEl || !timerPanelTimeEl || !timerPanelStopEl ||
+      !timerDoneEl || !timerDoneBodyEl || !timerCustomInputEl || !timerCustomGoEl) {
+    // Non-fatal: log so a missing element is visible in devtools.
+    // The "Start Timer…" menu item will still appear but be a no-op.
+    console.warn('[pet] one or more #timer-* elements missing; focus timer will be inert');
+  }
+
+  // Which timer surface is currently showing. One of 'idle',
+  // 'setup', 'running', 'done'. Default 'idle' = nothing visible.
+  let timerSurface = 'idle';
+  // Set when we show #timer-done. Used to auto-hide after 3s.
+  let timerDoneHideTimer = null;
+  // Set when the user picks a preset chip. Highlights it.
+  let timerActiveChipMin = null;
+
+  /**
+   * Show exactly one of {setup, running, done}; hide the other two.
+   * The `hidden` attribute is the source of truth for CSS.
+   */
+  function showOnly(surface) {
+    timerSurface = surface;
+    if (timerSetupEl) timerSetupEl.hidden = (surface !== 'setup');
+    if (timerPanelEl) timerPanelEl.hidden = (surface !== 'running');
+    if (timerDoneEl)  timerDoneEl.hidden  = (surface !== 'done');
   }
 
   /**
-   * Toggle the daily-quests HUD. Pure DOM: flips the `hidden`
-   * attribute and the `hudOpen` boolean. Main process is not
-   * involved — the HUD is a renderer-only overlay.
+   * Format a milliseconds duration as mm:ss. Clamps to 0
+   * (a finished timer may briefly report 0ms remaining in the
+   * last tick before the done broadcast arrives).
    *
-   * Called from the right-click menu's "Show Quests" item. We do
-   * NOT auto-close on outside-click; the user closes via the menu
-   * again. (Outside-click would conflict with the pet's drag
-   * affordance — the user might be trying to drag, not close.)
+   * Examples: 0 -> "00:00", 59000 -> "00:59", 1500000 -> "25:00",
+   * 3600000 -> "60:00". We never overflow 99 hours in practice
+   * (the main tracker clamps to 480min = 8h) but the format
+   * stays correct for arbitrary ms.
    */
-  function toggleHud() {
-    if (!questHudEl) return;
-    hudOpen = !hudOpen;
-    questHudEl.hidden = !hudOpen;
-  }
-
-  // M3.5: parallel to toggleHud, for the "Show XP Details" menu
-  // item. The persistent XP bar (#xp-bar) is always visible; this
-  // toggles the larger #xp-detail panel that shows the full 6-tier
-  // roadmap. Same renderer-only pattern — main never knows whether
-  // the panel is open.
-  let xpDetailOpen = false;
-  function toggleXpDetail() {
-    if (!xpDetailEl) return;
-    xpDetailOpen = !xpDetailOpen;
-    xpDetailEl.hidden = !xpDetailOpen;
+  function formatMmSs(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const mm = Math.floor(total / 60);
+    const ss = total % 60;
+    return String(mm).padStart(2, '0') + ':' + String(ss).padStart(2, '0');
   }
 
   /**
-   * Render the /quests snapshot into the HUD's <ul>. Safe to call
-   * when the HUD is hidden — we always update the DOM so opening
-   * the panel later shows fresh data without a flash.
-   *
-   * Two modes:
-   *   - offline: clear the list, show the "Backend offline" placeholder.
-   *   - online: clear the list, render one <li> per quest. Completed
-   *     quests get the `quest-hud__row--done` modifier (strikethrough
-   *     + ✓); incomplete quests show "X / Y min" progress.
-   *
-   * We rebuild the whole list every poll rather than diffing. The
-   * list is 4 rows; the cost of innerHTML replacement is sub-ms and
-   * the code is dramatically simpler than a per-row diff.
-   *
-   * @param {object} snapshot  the /quests JSON response
+   * Highlight the active preset chip. `min` is one of {5,15,25,45}
+   * or null to clear highlighting. We toggle a modifier class
+   * rather than inline styles so the chip style stays in pet.css.
    */
-  function renderQuests(snapshot) {
-    if (!questHudEl) return;
+  function setActiveChip(min) {
+    timerActiveChipMin = min;
+    for (const chip of timerChipEls) {
+      const chipMin = Number(chip.dataset.min);
+      chip.classList.toggle('timer-chip--active', chipMin === min);
+    }
+  }
 
-    if (!snapshot || snapshot.offline === true) {
-      // Backend offline. Empty the list and show the placeholder.
-      questHudListEl.innerHTML = '';
-      questHudTodayEl.textContent = '';
-      questHudEmptyEl.hidden = false;
+  /**
+   * Open the duration-picker panel. Called from the right-click
+   * menu's "Start Timer…" item. If a timer is already running,
+   * we leave the running panel alone — the user has to use the
+   * Stop button on the panel to cancel first. This matches the
+   * "the in-flight timer is the source of truth" model: clicking
+   * "Start Timer…" twice in a row should not cancel the user's
+   * first focus block.
+   */
+  function openTimerSetup() {
+    if (timerSurface === 'running') {
+      // Already running. Nudge: flash the panel briefly so the
+      // user knows the click registered, then return.
+      if (timerPanelEl) {
+        timerPanelEl.classList.add('timer-panel--flash');
+        setTimeout(() => timerPanelEl.classList.remove('timer-panel--flash'), 200);
+      }
       return;
     }
-
-    questHudEmptyEl.hidden = true;
-    questHudTodayEl.textContent = `${snapshot.todayMinutes}m today`;
-
-    // Build the rows. We escape the title with a tiny helper
-    // rather than using innerHTML with template literals directly;
-    // a quest title with a `<` in it (unlikely from our starter
-    // set, but possible from a future user-editable source) would
-    // otherwise inject HTML.
-    const rows = [];
-    for (const q of snapshot.quests) {
-      const check = q.completed ? '✓' : '·'; // ✓ vs ·
-      const progress = q.completed
-        ? 'done'
-        : `${Math.min(snapshot.todayMinutes, q.targetMinutes)}/${q.targetMinutes}m`;
-      rows.push(
-        '<li class="quest-hud__row' + (q.completed ? ' quest-hud__row--done' : '') + '">' +
-          '<span class="quest-hud__check">' + check + '</span>' +
-          '<span class="quest-hud__name">' + escapeHtml(q.title) + '</span>' +
-          '<span class="quest-hud__progress">' + progress + '</span>' +
-          '<span class="quest-hud__reward">+' + q.rewardXp + ' XP</span>' +
-        '</li>'
-      );
+    if (timerSurface === 'done') {
+      // Celebration is still showing — cancel it and open the
+      // picker immediately. The user clearly wants a new timer.
+      if (timerDoneHideTimer) {
+        clearTimeout(timerDoneHideTimer);
+        timerDoneHideTimer = null;
+      }
     }
-    questHudListEl.innerHTML = rows.join('');
+    showOnly('setup');
   }
 
   /**
-   * Tiny HTML escape. Used by renderQuests so quest titles are
-   * safe to inject via innerHTML. Only escapes the three
-   * characters that matter for HTML context; we don't need a
-   * full library.
+   * Close the duration-picker panel without starting anything.
+   * Mirrors the context-menu "outside-click / Escape" pattern.
+   *
+   * Three triggers:
+   *   - the × button in the panel's title row
+   *   - the Escape key (handled by a document keydown below)
+   *   - a mousedown on the pet sprite outside the panel
+   *     (handled by a document mousedown below)
+   *
+   * No-op when the panel isn't open, so the document listeners
+   * can fire freely without coordination.
    */
-  function escapeHtml(s) {
-    return String(s)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+  function closeTimerSetup() {
+    if (timerSurface !== 'setup') return;
+    // Clear the highlighted chip and the free-form input so the
+    // next open starts from a clean state.
+    setActiveChip(null);
+    if (timerCustomInputEl) timerCustomInputEl.value = '';
+    showOnly('idle');
+  }
+
+  /**
+   * Called when the user picks a preset chip. Sends the start
+   * command to main and transitions to the running panel.
+   * The main-side handler clamps the duration to 1..480; we
+   * mirror that here for the displayed countdown.
+   */
+  async function startTimerMinutes(minutes) {
+    if (!Number.isFinite(minutes) || minutes <= 0) return;
+    // Optimistically mark the chip as active and switch the
+    // surface; if main rejects, the TIMER_TICK listener will
+    // correct the displayed value (the new duration's mm:ss).
+    setActiveChip(minutes);
+    showOnly('running');
+    if (timerPanelTimeEl) timerPanelTimeEl.textContent = formatMmSs(minutes * 60_000);
+    try {
+      await hunter.timer.start(minutes);
+    } catch (err) {
+      console.warn('[pet] timer.start failed:', err && err.message);
+    }
+  }
+
+  /**
+   * Called when the user clicks Start with a custom minutes
+   * value. Empty / invalid input is silently ignored.
+   */
+  async function startCustomTimer() {
+    if (!timerCustomInputEl) return;
+    const raw = timerCustomInputEl.value.trim();
+    if (raw === '') return;
+    const minutes = Math.round(Number(raw));
+    if (!Number.isFinite(minutes) || minutes < 1) return;
+    setActiveChip(null); // free-form — no preset is "active"
+    showOnly('running');
+    if (timerPanelTimeEl) timerPanelTimeEl.textContent = formatMmSs(minutes * 60_000);
+    try {
+      await hunter.timer.start(minutes);
+      // Clear the input so the next open starts blank.
+      timerCustomInputEl.value = '';
+    } catch (err) {
+      console.warn('[pet] timer.start (custom) failed:', err && err.message);
+    }
+  }
+
+  /**
+   * Called when the user clicks Stop on the running panel.
+   * Cancellation is silent — no XP, no celebration, no notification.
+   *
+   * Named `stopFocusTimer` (not `stopTimer`) to avoid colliding with
+   * the frame-animation `stopTimer` defined later in this IIFE
+   * (~line 1000). Two `function foo()` declarations in the same
+   * scope both hoist; the LATER one wins. If we used `stopTimer`
+   * here, the click handler would bind to the animation-timer
+   * stopTimer and the focus-timer Stop button would silently
+   * call clearInterval on the frame loop instead of cancelling
+   * the focus timer. Renaming makes the bug impossible.
+   */
+  async function stopFocusTimer() {
+    setActiveChip(null);
+    if (timerDoneHideTimer) {
+      clearTimeout(timerDoneHideTimer);
+      timerDoneHideTimer = null;
+    }
+    showOnly('idle');
+    try {
+      await hunter.timer.stop();
+    } catch (err) {
+      console.warn('[pet] timer.stop failed:', err && err.message);
+    }
+  }
+
+  /**
+   * Handle a TIMER_TICK broadcast. Main is the source of truth;
+   * we just update the mm:ss display. The remainingMs value can
+   * briefly land on 0 (the last tick before the done broadcast
+   * fires), which is why formatMmSs() clamps to 0:00.
+   */
+  function onTimerTick(payload) {
+    if (!payload || !timerPanelTimeEl) return;
+    if (timerSurface === 'running') {
+      timerPanelTimeEl.textContent = formatMmSs(payload.remainingMs);
+    }
+  }
+
+  /**
+   * Handle a TIMER_DONE broadcast. Switch to the celebration
+   * surface for ~3s, then return to idle. Body text is
+   * context-aware:
+   *   - xpGranted: "+25 XP earned"
+   *   - offline:   "Timer done. (XP grant skipped — offline.)"
+   */
+  function onTimerDone(payload) {
+    setActiveChip(null);
+    if (timerDoneHideTimer) {
+      clearTimeout(timerDoneHideTimer);
+      timerDoneHideTimer = null;
+    }
+    if (timerDoneBodyEl) {
+      if (payload && payload.xpGranted) {
+        timerDoneBodyEl.textContent = '+25 XP earned. Great work.';
+        if (timerDoneEl) timerDoneEl.classList.remove('timer-done--offline');
+      } else if (payload && payload.offline) {
+        timerDoneBodyEl.textContent = 'XP grant skipped (backend offline).';
+        if (timerDoneEl) timerDoneEl.classList.add('timer-done--offline');
+      } else {
+        // grantXp=false (user opted out in settings).
+        timerDoneBodyEl.textContent = 'Focus block complete.';
+        if (timerDoneEl) timerDoneEl.classList.remove('timer-done--offline');
+      }
+    }
+    showOnly('done');
+    timerDoneHideTimer = setTimeout(() => {
+      timerDoneHideTimer = null;
+      showOnly('idle');
+    }, 3000);
+  }
+
+  // Wire the chip + custom-input + Stop buttons. Click delegation
+  // on the chip container handles all 4 preset buttons in one
+  // listener.
+  if (timerSetupEl) {
+    timerSetupEl.addEventListener('click', (e) => {
+      const chip = e.target.closest('.timer-chip');
+      if (chip) {
+        const min = Number(chip.dataset.min);
+        if (Number.isFinite(min)) startTimerMinutes(min);
+        return;
+      }
+      // Custom-start button is inside the panel but not a chip.
+      if (e.target === timerCustomGoEl) {
+        startCustomTimer();
+      }
+    });
+    // Enter on the number input also starts the timer — common
+    // muscle memory.
+    if (timerCustomInputEl) {
+      timerCustomInputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          startCustomTimer();
+        }
+      });
+    }
+  }
+  if (timerPanelStopEl) {
+    timerPanelStopEl.addEventListener('click', stopFocusTimer);
+  }
+
+  // v4 followup: close the duration-picker panel. The × button
+  // is the explicit affordance; Escape and outside-click are
+  // convenience shortcuts that mirror the context-menu behavior.
+  if (timerSetupCloseEl) {
+    timerSetupCloseEl.addEventListener('click', closeTimerSetup);
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && timerSurface === 'setup') {
+      e.preventDefault();
+      closeTimerSetup();
+    }
+  });
+  document.addEventListener('mousedown', (e) => {
+    if (timerSurface !== 'setup') return;
+    // Clicks inside the panel itself are handled by the panel's
+    // own listeners (chip click, custom-start, × button). Only
+    // outside clicks dismiss.
+    if (timerSetupEl && timerSetupEl.contains(e.target)) return;
+    // mousedown (not click) so a drag-start on the pet still
+    // dismisses the panel — the drag handler will then take
+    // over. Using click would feel laggy.
+    closeTimerSetup();
+  });
+
+  // Subscribe to main-process broadcasts. Returns unsubscribe
+  // functions we don't currently store (renderer lives the life
+  // of the window) — but the function exists for future use
+  // (e.g. settings window subscribing to the same broadcast).
+  if (hunter.timer && typeof hunter.timer.onTick === 'function') {
+    hunter.timer.onTick(onTimerTick);
+  }
+  if (hunter.timer && typeof hunter.timer.onDone === 'function') {
+    hunter.timer.onDone(onTimerDone);
+  }
+
+  // Resync on init. If a timer was running when the renderer last
+  // loaded (e.g. dev hot-reload, or the user reloaded pet.html in
+  // devtools), the timer's still ticking in main. Pull the state
+  // once and render the right surface.
+  if (hunter.timer && typeof hunter.timer.get === 'function') {
+    hunter.timer.get().then((state) => {
+      if (state && state.running) {
+        showOnly('running');
+        if (timerPanelTimeEl) {
+          timerPanelTimeEl.textContent = formatMmSs(state.remainingMs);
+        }
+        // Best-effort chip highlight. The exact preset doesn't
+        // round-trip from main, but if durationMs is one of the
+        // presets, highlight it for visual continuity.
+        const minutes = Math.round(state.durationMs / 60000);
+        if ([5, 15, 25, 45].includes(minutes)) setActiveChip(minutes);
+      } else {
+        showOnly('idle');
+      }
+    }).catch((err) => {
+      console.warn('[pet] timer.get failed:', err && err.message);
+    });
   }
 
   /**
@@ -844,18 +1018,24 @@
    * method. Kept as a small table so adding an item in pet.html is a
    * one-line change here.
    *
-   * M3.4: `toggleHud` is the only action that doesn't go through
-   * `window.hunter.window.*` — it's a renderer-local toggle for the
-   * daily-quests panel. We call a local function instead of
-   * dispatching through the preload bridge because the panel state
-   * is purely visual; main doesn't need to know whether the user
-   * has the panel open.
+   * v4: `toggleTimer` is the only action that doesn't go through
+   * `window.hunter.window.*` — it's a local toggle for the in-pet
+   * timer-setup panel. We call a local function because the panel
+   * visibility is purely visual; main doesn't need to know about it.
+   *
+   * `openQuests` / `openXp` go through the bridge because they
+   * create+show dedicated BrowserWindow popovers. The bridge method
+   * is a one-way send (fire-and-forget) — main returns no payload.
    */
   const MENU_ACTIONS = {
     hide:           () => hunter.window.hide(),
     settings:       () => hunter.window.openSettings(),
-    toggleHud:      () => toggleHud(),
-    toggleXpDetail: () => toggleXpDetail(),
+    // v4: "Show Quests" and "Show XP Details" now open dedicated
+    // popover windows (src/renderer/quests.html, xp.html) via the
+    // preload bridge. The pet no longer hosts in-window HUDs.
+    openQuests:     () => hunter.window.openQuests(),
+    openXp:         () => hunter.window.openXp(),
+    toggleTimer:    () => openTimerSetup(),
     resetPos:       () => hunter.window.resetPos(),
     quit:           () => hunter.window.quit(),
   };
@@ -1093,13 +1273,36 @@
     if (!hunter.settings) return;
     // Initial value pull — best-effort. If it fails, we keep 5000.
     hunter.settings.get()
-      .then((s) => applyPollInterval(s?.monitoring?.pollIntervalMs))
+      .then((s) => {
+        applyPollInterval(s?.monitoring?.pollIntervalMs);
+        // v4: highlight the user's chosen default on the
+        // duration-picker chip. Only highlight if it matches one
+        // of the 4 preset chips; arbitrary values get no
+        // highlight (the free-form field is for them).
+        const defMin = Math.round(s?.timer?.defaultMinutes ?? 25);
+        if ([5, 15, 25, 45].includes(defMin)) {
+          // Don't override if a timer is already running — the
+          // running timer's chip stays highlighted.
+          if (timerSurface === 'idle' || timerSurface === 'setup') {
+            setActiveChip(defMin);
+          }
+        }
+      })
       .catch((err) => console.warn('[pet] failed to read initial settings:', err));
     // Subscribe to broadcasts. Main fires SETTINGS_CHANGED after every
     // successful SETTINGS_UPDATE, so dragging the cadence slider triggers
     // a live restart.
     if (typeof hunter.settings.onChanged === 'function') {
-      hunter.settings.onChanged((s) => applyPollInterval(s?.monitoring?.pollIntervalMs));
+      hunter.settings.onChanged((s) => {
+        applyPollInterval(s?.monitoring?.pollIntervalMs);
+        // v4: same chip-highlight behavior on live broadcasts.
+        const defMin = Math.round(s?.timer?.defaultMinutes ?? 25);
+        if ([5, 15, 25, 45].includes(defMin)) {
+          if (timerSurface === 'idle' || timerSurface === 'setup') {
+            setActiveChip(defMin);
+          }
+        }
+      });
     }
   }
 

@@ -50,12 +50,19 @@ const IPC = {
   WINDOW_RESET_POS:       'window:reset-pos',
   WINDOW_QUIT:            'window:quit',
   WINDOW_OPEN_SETTINGS:   'window:open-settings',
+  WINDOW_OPEN_QUESTS:     'window:open-quests',   // v4 — daily quests popover
+  WINDOW_OPEN_XP:         'window:open-xp',       // v4 — XP rank-progression popover
   EXPRESSION_SET:         'expression:set',
   EXPRESSIONS_GET:        'expressions:get',
   STATE_GET:              'state:get',
   PROGRESS_GET:           'progress:get',  // M3.2 — XP / rank / totalFocusedMinutes
   PROGRESS_RESET:         'progress:reset', // M3.6 — wipe XP / sessions / quests
   QUESTS_GET:             'quests:get',    // M3.4 — daily quests snapshot
+  TIMER_GET:              'timer:get',     // v4 — focus timer (state pull)
+  TIMER_START:            'timer:start',   // v4 — start a new timer
+  TIMER_STOP:             'timer:stop',    // v4 — cancel running timer
+  TIMER_TICK:             'timer:tick',    // v4 — main -> renderer 1Hz tick
+  TIMER_DONE:             'timer:done',    // v4 — main -> renderer one-shot
 };
 
 contextBridge.exposeInMainWorld('hunter', {
@@ -155,6 +162,66 @@ contextBridge.exposeInMainWorld('hunter', {
     get: () => ipcRenderer.invoke(IPC.QUESTS_GET),
   },
 
+  // --- v4 focus timer -----------------------------------------------------
+  // The timer state lives in the main process (Node setInterval is
+  // never throttled, unlike a renderer timer in the unfocused pet
+  // window). The renderer is a thin display layer: it asks for the
+  // current state and listens for tick/done broadcasts.
+  timer: {
+    /**
+     * Pull the current timer state. Resolves to
+     *   { running: false }
+     * when no timer is active, or
+     *   { running: true, durationMs, remainingMs, startedAt }
+     * when one is. Never rejects — a tracker failure path returns
+     * `{ running: false, error: <reason> }`.
+     *
+     * Called on renderer init to resync after a reload without
+     * losing the in-flight countdown.
+     */
+    get: () => ipcRenderer.invoke(IPC.TIMER_GET),
+
+    /**
+     * Start a new focus timer. Replaces any in-flight timer (last
+     * write wins). `durationMinutes` is clamped to 1..480 on the
+     * main side. Resolves to the same shape as get() reflecting the
+     * new timer.
+     */
+    start: (durationMinutes) =>
+      ipcRenderer.invoke(IPC.TIMER_START, { durationMinutes }),
+
+    /**
+     * Cancel the running timer. No XP is granted on cancel.
+     * Resolves to `{ running: false }`.
+     */
+    stop: () => ipcRenderer.invoke(IPC.TIMER_STOP),
+
+    /**
+     * Subscribe to 1Hz ticks. Callback receives
+     *   { durationMs, remainingMs, startedAt }
+     * every second while a timer is running. Returns an unsubscribe
+     * function.
+     */
+    onTick: (cb) => {
+      const listener = (_event, payload) => cb(payload);
+      ipcRenderer.on(IPC.TIMER_TICK, listener);
+      return () => ipcRenderer.removeListener(IPC.TIMER_TICK, listener);
+    },
+
+    /**
+     * Subscribe to one-shot completion events. Callback receives
+     *   { durationMinutes, xpGranted, offline }
+     * exactly once per timer that reaches 0. Returns an unsubscribe
+     * function. The pet window also gets an EXPRESSION_SET('happy')
+     * broadcast at the same instant via the main process.
+     */
+    onDone: (cb) => {
+      const listener = (_event, payload) => cb(payload);
+      ipcRenderer.on(IPC.TIMER_DONE, listener);
+      return () => ipcRenderer.removeListener(IPC.TIMER_DONE, listener);
+    },
+  },
+
   // --- window control ----------------------------------------------------
   window: {
     /** Move the pet window to absolute (x, y) in screen coordinates. */
@@ -170,6 +237,13 @@ contextBridge.exposeInMainWorld('hunter', {
     show:        () => ipcRenderer.send(IPC.WINDOW_SHOW),
     resetPos:    () => ipcRenderer.send(IPC.WINDOW_RESET_POS),
     openSettings: () => ipcRenderer.send(IPC.WINDOW_OPEN_SETTINGS),
+    // v4: popover windows for daily quests and XP rank progression.
+    // Lazy-instantiated by main, single-instance. Calling twice
+    // is idempotent (the second call just refocuses the existing
+    // window). The send is one-way (fire-and-forget) — main returns
+    // no payload because the user has no further action to take.
+    openQuests:   () => ipcRenderer.send(IPC.WINDOW_OPEN_QUESTS),
+    openXp:       () => ipcRenderer.send(IPC.WINDOW_OPEN_XP),
     quit:        () => ipcRenderer.send(IPC.WINDOW_QUIT),
 
     /**

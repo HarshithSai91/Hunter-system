@@ -21,6 +21,8 @@ const { app, Menu } = require('electron');
 const path = require('path');
 const { PetWindow } = require('./window.js');
 const { SettingsWindow } = require('./settings-window.js');
+const { QuestsWindow } = require('./quests-window.js');
+const { XpWindow } = require('./xp-window.js');
 const { SettingsStore } = require('./settings-store.js');
 const { registerIpcHandlers } = require('./ipc.js');
 const { PythonBridge, resolvePythonPath } = require('./python-bridge.js');
@@ -41,6 +43,9 @@ let settingsStore = null;
 // reused for the life of the app — opening settings twice is a show()
 // of the same window, not a new one.
 let settingsWindow = null;
+// v4: same lazy pattern for the popover windows.
+let questsWindow = null;
+let xpWindow = null;
 // PythonBackend is the v2 child process. Started in app.whenReady(),
 // stopped in app.on('before-quit'). The bridge writes the chosen port
 // to userData/python-port.json so the http-client (and any future
@@ -107,6 +112,37 @@ app.whenReady().then(() => {
         });
       }
       return settingsWindow;
+    },
+    // v4: popover windows. Same getPetPos helper as Settings
+    // so all three popovers anchor to the live pet position
+    // (which may have moved since the last open).
+    getQuestsWindow: () => {
+      if (!questsWindow || questsWindow.win.isDestroyed()) {
+        questsWindow = new QuestsWindow({
+          getPetPos: () => {
+            if (!petWindow || !petWindow.win || petWindow.win.isDestroyed()) {
+              return null;
+            }
+            const [x, y] = petWindow.win.getPosition();
+            return [x, y];
+          },
+        });
+      }
+      return questsWindow;
+    },
+    getXpWindow: () => {
+      if (!xpWindow || xpWindow.win.isDestroyed()) {
+        xpWindow = new XpWindow({
+          getPetPos: () => {
+            if (!petWindow || !petWindow.win || petWindow.win.isDestroyed()) {
+              return null;
+            }
+            const [x, y] = petWindow.win.getPosition();
+            return [x, y];
+          },
+        });
+      }
+      return xpWindow;
     },
     assetsRoot: 'assets/expressions',
     quitApp,

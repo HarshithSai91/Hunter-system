@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      CSP matches settings.html / pet.html. Same rules: own assets
+      only, no eval, no remote scripts. The 'unsafe-inline' for
+      styles lets the same-origin stylesheet apply.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';"
+    />
+    <title>Daily Quests</title>
+    <link rel="stylesheet" href="quests.css" />
+  </head>
+  <body>
+    <!--
+      Drag region: the title row. We set --drag via inline style on
+      document root and the title row uses it (see quests.css). The
+      body is otherwise a non-drag surface so buttons + the quest
+      list take clicks normally.
+    -->
+    <header class="quests__title" id="quests-title">Daily Quests</header>
+    <main class="quests__body">
+      <div class="quests__summary">
+        <span class="quests__summary-label">Focused today</span>
+        <span id="quests-today" class="quests__summary-value">—</span>
+      </div>
+      <ul id="quests-list" class="quests__list"></ul>
+      <div id="quests-empty" class="quests__empty" hidden>
+        Backend offline
+      </div>
+    </main>
+    <script src="quests.js"></script>
+  </body>
+</html>

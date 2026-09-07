@@ -109,12 +109,17 @@ def _coding_seconds_sum(conn: sqlite3.Connection) -> int:
 
 
 def compute_xp(conn: sqlite3.Connection) -> int:
-    """Return lifetime XP = coding XP + completed quest rewards.
+    """Return lifetime XP = coding XP + completed quest rewards + xp_events.
 
     Each focused minute (closed or in-progress) contributes
     XP_PER_FOCUSED_MINUTE. Each completed quest contributes its
-    reward_xp. Incomplete quests contribute 0. Seconds are summed
-    then divided by 60 to keep the math integer.
+    reward_xp. Each xp_events row contributes its amount. Seconds
+    are summed then divided by 60 to keep the math integer.
+
+    v4 added the xp_events leg for user-declared focus timers
+    (flat +25 per completed block). The pattern is identical to
+    the v3.4 quest-bonus leg — separate query, separate SUM,
+    clearer than a JOIN. ~1ms per call.
     """
     coding_xp = (_coding_seconds_sum(conn) // 60) * XP_PER_FOCUSED_MINUTE
 
@@ -125,7 +130,13 @@ def compute_xp(conn: sqlite3.Connection) -> int:
     ).fetchone()
     quest_bonus = int(bonus_row["total_xp"] or 0)
 
-    return coding_xp + quest_bonus
+    events_row = conn.execute(
+        "SELECT COALESCE(SUM(amount), 0) AS total_xp "
+        "FROM xp_events"
+    ).fetchone()
+    events_bonus = int(events_row["total_xp"] or 0)
+
+    return coding_xp + quest_bonus + events_bonus
 
 
 def compute_total_focused_minutes(conn: sqlite3.Connection) -> int:
@@ -179,13 +190,21 @@ def reset_xp(conn: sqlite3.Connection, tracker: "SessionTracker") -> None:
     once-in-a-lifetime event, and the next /quests call rebuilds
     the quest table from scratch. If this ever becomes a real
     concern, wrap in `with conn:`.
+
+    v4: also wipe xp_events (timer-completion grants). compute_xp
+    folds all three sources, so wiping only two would leave a
+    phantom +25 XP bank from a 5-timer day. The order is
+    unimportant — they're independent tables — but we list
+    sessions first for narrative consistency with the v3.6
+    ordering.
     """
     assert isinstance(tracker, SessionTracker), "tracker must be a SessionTracker"
     tracker.flush()
     tracker.reset()
     conn.execute("DELETE FROM sessions")
     conn.execute("DELETE FROM daily_quests")
-    log.info("reset_xp: wiped sessions + daily_quests tables")
+    conn.execute("DELETE FROM xp_events")
+    log.info("reset_xp: wiped sessions + daily_quests + xp_events tables")
 
 
 @dataclass

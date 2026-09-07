@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';"
+    />
+    <title>Rank Progression</title>
+    <link rel="stylesheet" href="xp.css" />
+  </head>
+  <body>
+    <!--
+      Drag region: the title row. -webkit-app-region: drag on the
+      .xp__title rule in xp.css. Same pattern as quests.html.
+    -->
+    <header class="xp__title">Rank Progression</header>
+    <main class="xp__body">
+      <!--
+        Header card: large rank letter (colored by tier), current
+        XP / XP-for-rank, and the "Next: D in 1,243 XP" line.
+        Mirrors the in-pet XP bar's data, but in a popover-sized
+        layout.
+      -->
+      <section class="xp__hero">
+        <div class="xp__hero-left">
+          <span id="xp-hero-letter" class="xp__hero-letter" data-rank="E">E</span>
+          <span id="xp-hero-rank" class="xp__hero-rank">Rank E</span>
+        </div>
+        <div class="xp__hero-right">
+          <div id="xp-hero-progress" class="xp__hero-progress">0 / 0 XP</div>
+          <div id="xp-hero-next" class="xp__hero-next">—</div>
+        </div>
+      </section>
+
+      <!--
+        Progress bar: 6px tall, mirrors the in-pet .xp-bar__fill
+        (rank color, % width, 200ms ease transition). Lets the
+        user see "how close am I to the next tier" at a glance.
+      -->
+      <div class="xp__track" aria-hidden="true">
+        <div id="xp-fill" class="xp__fill" style="width: 0%;"></div>
+      </div>
+
+      <div class="xp__section-title">Tiers</div>
+      <ul id="xp-tiers" class="xp__tiers"></ul>
+      <div id="xp-empty" class="xp__empty" hidden>Backend offline</div>
+    </main>
+    <script src="xp.js"></script>
+  </body>
+</html>

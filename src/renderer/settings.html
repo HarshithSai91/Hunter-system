@@ -100,6 +100,51 @@
       </section>
 
       <!--
+        v4 focus timer knobs. Two simple controls:
+
+          - Default duration (number input, 1..480 minutes): the pet
+            renderer highlights the matching preset chip on the
+            duration-picker panel. The user can still enter any
+            number in the free-form field; this just sets the
+            highlight on the preset row.
+          - Grant XP on completion (checkbox): default on. When
+            off, the timer still completes and the celebration
+            plays, but no +25 XP is granted and no notification
+            body mentions XP. Useful for users who want pure
+            pomodoro without the gamification side.
+
+        The grant-XP toggle is intentionally NOT in the danger
+        zone — it's reversible and non-destructive.
+      -->
+      <section class="settings__section">
+        <div class="settings__section-title">Focus timer</div>
+        <div class="settings__row">
+          <label class="settings__label" for="timer-default">Default minutes</label>
+          <input
+            id="timer-default"
+            class="settings__text-input settings__text-input--narrow"
+            type="number"
+            min="1"
+            max="480"
+            step="1"
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <span class="settings__hint">Highlighted on the timer's preset chips.</span>
+        </div>
+        <div class="settings__row">
+          <label class="settings__label" for="timer-grant-xp">
+            <input
+              id="timer-grant-xp"
+              type="checkbox"
+              style="margin-right: 6px;"
+            />
+            Grant +25 XP on completion
+          </label>
+        </div>
+      </section>
+
+      <!--
         M3.6: Reset XP — destructive, typed-confirmation-gated. The
         "Type D to confirm" prompt uses the user's current rank
         letter (cached on boot from /progress by settings.js). On

@@ -186,6 +186,41 @@ def create_app(*, db_conn=None, tracker: Optional[SessionTracker] = None) -> Fla
         quests.recompute_completions(conn)
         return jsonify(quests.build_quests_snapshot(conn))
 
+    # POST /timer/complete — v4 focus timer. Called by the main-process
+    # TimerTracker onDone handler (src/main/ipc.js) when the user-
+    # declared countdown reaches 0. The body carries {durationMinutes}
+    # for logging/future use; the actual reward is a flat +25 XP
+    # regardless of duration (avoids gaming the system by stacking
+    # 1-minute timers).
+    #
+    # Returns the FRESH /progress shape so the IPC handler can
+    # immediately observe a potential rank-up via rankTracker without
+    # a second round-trip. The renderer's PROGRESS_GET poll would
+    # catch it 0–5s later anyway, but a snappier celebration is worth
+    # the inlining.
+    #
+    # 503 path: db_conn is None (defensive only — production always
+    # configures it). The IPC handler treats this as a failed grant
+    # and still fires the local celebration.
+    @app.post("/timer/complete")
+    def timer_complete():
+        conn = app.config.get("db_conn")
+        if conn is None:
+            return jsonify({"error": "no database configured"}), 503
+        # Body is informational; we don't gate on it. A missing or
+        # malformed body is fine — we just log the unknown duration.
+        body = request.get_json(silent=True) or {}
+        duration_minutes = body.get("durationMinutes")
+        # Flat reward, independent of duration. The constant lives
+        # here (not in xp.py) because it's a UX decision, not an XP
+        # engine rule. If v4.x changes the rate, edit one line.
+        db.grant_xp(conn, amount=25, reason="timer")
+        # Use the module-level logger; main()'s `log` is local.
+        logging.getLogger("hunter").info(
+            "timer complete: duration=%sm, granted 25 XP", duration_minutes,
+        )
+        return jsonify(xp.build_progress(conn).to_json())
+
     return app
 
 

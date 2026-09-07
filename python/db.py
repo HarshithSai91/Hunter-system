@@ -59,7 +59,7 @@ log = logging.getLogger("hunter.db")
 # CREATE TABLE for an existing version — that defeats the point of
 # versioning.
 
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 _SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -99,17 +99,91 @@ CREATE INDEX        IF NOT EXISTS idx_daily_quests_date       ON daily_quests(da
 CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_quests_date_title ON daily_quests(date, title);
 """
 
+# v4 migration: v2 -> v3. Adds xp_events for non-session XP grants.
+# The v1–v3 design treated `sessions` (kind='coding' minutes * 10
+# XP/min) and `daily_quests` (sum of reward_xp for completed rows) as
+# the only XP sources. v4 introduces the user-declared focus timer,
+# which grants a flat +25 XP per completed block — independent of
+# how long the user actually coded in another window. We don't
+# shoehorn that into `sessions` (the kind check constraint forbids
+# it) or into `daily_quests` (those are tied to today's date and
+# are seeded by /quests, not user action).
+#
+# A new table keeps each source of truth distinct. compute_xp()
+# now sums both sources, mirroring the existing v3.4 pattern of
+# `coding_xp + quest_bonus`.
+#
+# `reason` is a free-form short string ('timer' today, room for
+# 'achievement' / 'streak' / etc. in v4+). The CHECK constraint
+# lists known reasons so a future bug (typo) doesn't silently
+# insert 'timeer' rows. Adding a new reason: ALTER the CHECK or
+# drop it entirely once the surface stabilizes.
+#
+# No FK to sessions because a grant may happen with no session
+# row (user completes a timer before opening a coding app).
+_MIGRATION_V2_TO_V3 = """
+CREATE TABLE xp_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    amount      INTEGER NOT NULL CHECK (amount > 0),
+    reason      TEXT    NOT NULL CHECK (reason IN ('timer')),
+    granted_at  TEXT    NOT NULL              -- ISO 8601 UTC
+);
+CREATE INDEX IF NOT EXISTS idx_xp_events_granted_at ON xp_events(granted_at);
+"""
+
 # Migration strings are positional: _MIGRATIONS[i] migrates from
 # schema version (i+1) to (i+2). So _MIGRATIONS[0] is the v1->v2
-# migration above, _MIGRATIONS[1] would be v2->v3, etc.
+# migration above, _MIGRATIONS[1] is v2->v3.
 _MIGRATIONS: list[str] = [
     _MIGRATION_V1_TO_V2,
+    _MIGRATION_V2_TO_V3,
 ]
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+# Reasons allowed in the xp_events.reason CHECK constraint. Kept as a
+# module-level tuple so the http-client / main.py can validate before
+# hitting the DB (the DB will reject unknown reasons too, but a clean
+# Python-level error is friendlier for the smoke tests).
+KNOWN_XP_REASONS: tuple[str, ...] = ("timer",)
+
+
+def grant_xp(conn: sqlite3.Connection, *, amount: int, reason: str) -> int:
+    """Insert a non-session XP grant and return the new row's id.
+
+    Used by /timer/complete (v4) to add a flat +25 XP when the user
+    finishes a declared focus block. The same function will back
+    v4+ achievements ("first 10 focus timers this week") without
+    needing a new table per feature.
+
+    We don't recompute XP here — callers that need an updated
+    snapshot should follow up with `xp.build_progress(conn)`. This
+    keeps the function one-thing-only and lets /timer/complete
+    return the fresh /progress shape in a single round trip.
+
+    @param conn    open sqlite3.Connection (row_factory=sqlite3.Row)
+    @param amount  positive integer; CHECK constraint will reject 0/negative
+    @param reason  one of KNOWN_XP_REASONS; raises ValueError otherwise
+    @returns       the new xp_events row id
+    @raises ValueError if `reason` is not a known reason string
+    """
+    if reason not in KNOWN_XP_REASONS:
+        raise ValueError(
+            f"unknown xp reason {reason!r}; expected one of {KNOWN_XP_REASONS!r}"
+        )
+    if not isinstance(amount, int) or amount <= 0:
+        raise ValueError(f"xp amount must be a positive int, got {amount!r}")
+    from datetime import datetime, timezone
+    granted_at = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute(
+        "INSERT INTO xp_events (amount, reason, granted_at) VALUES (?, ?, ?)",
+        (amount, reason, granted_at),
+    )
+    log.info("granted %d XP (reason=%s, event_id=%s)", amount, reason, cur.lastrowid)
+    return int(cur.lastrowid)
 
 def init_db(user_data_dir: str) -> sqlite3.Connection:
     """Open (or create) the hunter database. Idempotent.

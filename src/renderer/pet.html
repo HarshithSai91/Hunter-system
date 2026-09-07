@@ -34,28 +34,13 @@
     <ul id="ctx-menu" class="ctx-menu" role="menu" hidden>
       <li class="ctx-menu__item" role="menuitem" data-action="hide">Hide</li>
       <li class="ctx-menu__item" role="menuitem" data-action="settings">Settings…</li>
-      <li class="ctx-menu__item" role="menuitem" data-action="toggleHud">Show Quests</li>
-      <li class="ctx-menu__item" role="menuitem" data-action="toggleXpDetail">Show XP Details</li>
+      <li class="ctx-menu__item" role="menuitem" data-action="openQuests">Show Quests</li>
+      <li class="ctx-menu__item" role="menuitem" data-action="openXp">Show XP Details</li>
+      <li class="ctx-menu__item" role="menuitem" data-action="toggleTimer">Start Timer…</li>
       <li class="ctx-menu__item" role="menuitem" data-action="resetPos">Reset Position</li>
       <li class="ctx-menu__sep" role="separator"></li>
       <li class="ctx-menu__item ctx-menu__item--danger" role="menuitem" data-action="quit">Quit</li>
     </ul>
-
-    <!--
-      Daily-quests HUD (M3.4). Hidden by default; the user opens it
-      from the right-click menu's "Show Quests" item. The contents
-      are rendered by pet.js on every /quests poll — pet.js always
-      updates the inner DOM even when the panel is hidden, so opening
-      it shows fresh data without a flash of stale content.
-    -->
-    <div id="quest-hud" class="quest-hud" role="region" aria-label="Daily quests" hidden>
-      <div class="quest-hud__header">
-        <span class="quest-hud__title">Daily Quests</span>
-        <span id="quest-hud-today" class="quest-hud__today"></span>
-      </div>
-      <ul id="quest-hud-list" class="quest-hud__list"></ul>
-      <div id="quest-hud-empty" class="quest-hud__empty" hidden>Backend offline</div>
-    </div>
 
     <!--
       M3.5: persistent XP / rank-bar HUD. Always visible — no
@@ -65,6 +50,12 @@
       a thin sliver of the chibi's top edge (the sprite is
       object-fit: contain inside the flex parent) — the chibi
       stays fully visible.
+
+      v4: the old in-window #quest-hud and #xp-detail overlays are
+      gone. The right-click menu's "Show Quests" / "Show XP Details"
+      items now open dedicated popover windows (src/renderer/quests.html
+      and src/renderer/xp.html) — see src/main/quests-window.js and
+      src/main/xp-window.js.
     -->
     <div id="xp-bar" class="xp-bar" data-rank="E" aria-label="Hunter rank progress">
       <span id="xp-bar-letter" class="xp-bar__letter">E</span>
@@ -75,19 +66,70 @@
     </div>
 
     <!--
-      M3.5: XP details panel (the "Show XP Details" right-click
-      item). Hidden by default. Same pattern as #quest-hud —
-      toggled locally, data is refreshed on every /progress poll
-      regardless of visibility, so opening it shows fresh data
-      without a flash of stale content.
+      v4 focus timer. Three surfaces, mutually exclusive at any
+      given moment:
+        - #timer-setup:  visible while the user is choosing a duration
+                        (4 preset chips + a free-form number input +
+                        Start button). Default starting point when
+                        the user picks "Start Timer…" from the menu.
+        - #timer-panel:  visible while a timer is RUNNING. Shows the
+                        mm:ss countdown + a Stop button.
+        - #timer-done:   visible for ~3s after a timer completes. Reads
+                        the xpGranted / offline flags from the
+                        TIMER_DONE broadcast.
+
+      The renderer is a thin display layer. State (durationMs,
+      remainingMs) is owned by the main process TimerTracker (see
+      src/main/timer-tracker.js). On every TIMER_TICK broadcast the
+      renderer updates #timer-panel__time; on TIMER_DONE it swaps to
+      #timer-done for the celebration, then back to idle.
+
+      z-index ladder in pet.css:
+        xp-bar 850 < xp-detail 870 < timer-* 880 < quest-hud 900
+        < ctx-menu 1000.
+      Timer sits above the persistent XP bar so a 25-minute count
+      down is visible even with the rank badge present.
     -->
-    <div id="xp-detail" class="xp-detail" role="region" aria-label="Rank progression" hidden>
-      <div class="xp-detail__header">
-        <span class="xp-detail__title">Rank Progression</span>
-        <span id="xp-detail-next" class="xp-detail__next"></span>
+    <div id="timer-setup" class="timer-setup" role="region" aria-label="Start focus timer" hidden>
+      <div class="timer-setup__title-row">
+        <span class="timer-setup__title">Focus Timer</span>
+        <button id="timer-setup-close" class="timer-setup__close" type="button" aria-label="Close timer setup">×</button>
       </div>
-      <ul id="xp-detail-tiers" class="xp-detail__tiers"></ul>
-      <div id="xp-detail-empty" class="xp-detail__empty" hidden>Backend offline</div>
+      <div class="timer-setup__chips">
+        <button class="timer-chip" type="button" data-min="5">5m</button>
+        <button class="timer-chip" type="button" data-min="15">15m</button>
+        <button class="timer-chip" type="button" data-min="25">25m</button>
+        <button class="timer-chip" type="button" data-min="45">45m</button>
+      </div>
+      <div class="timer-setup__custom">
+        <input
+          id="timer-custom"
+          class="timer-setup__input"
+          type="number"
+          min="1"
+          max="480"
+          step="1"
+          placeholder="min"
+          spellcheck="false"
+          autocomplete="off"
+        />
+        <button id="timer-custom-go" class="timer-panel__btn" type="button">Start</button>
+      </div>
+    </div>
+
+    <div id="timer-panel" class="timer-panel" role="region" aria-label="Focus timer" hidden>
+      <div class="timer-panel__row">
+        <span class="timer-panel__label">Focus</span>
+        <span id="timer-panel-time" class="timer-panel__time">--:--</span>
+      </div>
+      <div class="timer-panel__row">
+        <button id="timer-panel-stop" class="timer-panel__btn" type="button">Stop</button>
+      </div>
+    </div>
+
+    <div id="timer-done" class="timer-done" role="status" aria-live="polite" hidden>
+      <div class="timer-done__title">Timer done</div>
+      <div id="timer-done-body" class="timer-done__body">+25 XP earned</div>
     </div>
 
     <script src="pet.js"></script>

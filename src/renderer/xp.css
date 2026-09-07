@@ -1,0 +1,215 @@
+/*
+ * xp.css
+ *
+ * Styling for the XP rank-progression popover. Same family as
+ * settings.css and quests.css: same body font, same border-radius,
+ * same scrollbar treatment, same dark-on-light text colors that
+ * work with the macOS popover vibrancy material.
+ *
+ * Rank colors are set per-tier via [data-rank="X"] selectors,
+ * matching the in-pet .xp-bar pattern in pet.css.
+ */
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow-x: hidden;
+  overflow-y: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+               "Helvetica Neue", sans-serif;
+  font-size: 13px;
+  color: #1d1d1f;
+  cursor: default;
+}
+
+body {
+  border-radius: 10px;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 4px;
+}
+
+/* Title row. Drag region. */
+.xp__title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  padding: 14px 16px 10px 16px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  -webkit-app-region: drag;
+}
+
+.xp__body {
+  padding: 12px 16px 16px 16px;
+}
+
+/* ----- Hero card (big letter + XP summary) -------------------------- */
+
+.xp__hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0 10px 0;
+}
+
+.xp__hero-left {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+/* Big rank letter. Color is driven by [data-rank] on this element
+   (set by xp.js on every poll), same selector pattern as the
+   in-pet .xp-bar. */
+.xp__hero-letter {
+  font-size: 36px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--rank-fg, #9aa0a6);
+  font-variant-numeric: tabular-nums;
+}
+
+.xp__hero-rank {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(29, 29, 31, 0.6);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.xp__hero-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  text-align: right;
+}
+
+.xp__hero-progress {
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #1d1d1f;
+}
+
+.xp__hero-next {
+  font-size: 11px;
+  color: rgba(29, 29, 31, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Progress bar. Same recipe as the in-pet .xp-bar__fill. */
+.xp__track {
+  height: 6px;
+  background: rgba(0, 0, 0, 0.08);
+  border-radius: 3px;
+  overflow: hidden;
+  margin-bottom: 14px;
+}
+
+.xp__fill {
+  height: 100%;
+  width: 0%;
+  background: var(--rank-fg, #9aa0a6);
+  transition: width 200ms ease;
+}
+
+/* Six rank colors. Same palette as the in-pet .xp-bar. */
+.xp__hero-letter[data-rank="E"] { --rank-fg: #9aa0a6; }
+.xp__hero-letter[data-rank="D"] { --rank-fg: #cd7f32; }
+.xp__hero-letter[data-rank="C"] { --rank-fg: #c0c0c0; }
+.xp__hero-letter[data-rank="B"] { --rank-fg: #ffd700; }
+.xp__hero-letter[data-rank="A"] { --rank-fg: #7df9ff; }
+.xp__hero-letter[data-rank="S"] { --rank-fg: #e4a3ff; }
+
+/* ----- Tiers list --------------------------------------------------- */
+
+.xp__section-title {
+  font-size: 11px;
+  color: rgba(29, 29, 31, 0.55);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-weight: 600;
+  padding: 4px 0 6px 0;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+  margin-bottom: 6px;
+}
+
+.xp__tiers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.xp__tier {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.04);
+  font-size: 13px;
+}
+
+.xp__tier:last-child {
+  border-bottom: 0;
+}
+
+.xp__tier-letter {
+  flex: 0 0 18px;
+  text-align: center;
+  font-weight: 700;
+  font-size: 14px;
+  color: #1d1d1f;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Current tier: bold, dimmed background. Same pattern as the
+   in-pet .xp-detail__tier--current. */
+.xp__tier--current {
+  background: rgba(42, 120, 255, 0.08);
+  border-radius: 4px;
+  margin: 2px -4px;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.xp__tier--current .xp__tier-letter {
+  color: #2a78ff;
+}
+
+.xp__tier--cleared .xp__tier-name {
+  color: rgba(29, 29, 31, 0.45);
+}
+
+.xp__tier-name {
+  flex: 1 1 auto;
+}
+
+.xp__tier-threshold {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: rgba(29, 29, 31, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+
+.xp__empty {
+  padding: 12px 0 4px 0;
+  text-align: center;
+  font-size: 12px;
+  color: rgba(29, 29, 31, 0.55);
+  font-style: italic;
+}
